@@ -18,6 +18,11 @@ struct ObjectAnimClip {
     Rectangle frames[16];
 };
 
+struct ObjectAnimSequence {
+    int frames[32];
+    int length;
+};
+
 struct ObjectSpriteSet {
     ObjectAnimClip dirs[OBJ_DIR_COUNT];
 };
@@ -29,6 +34,7 @@ struct MapObject {
     int layer;
     int dir;
     int currentFrame;
+    int animStep;
     int state;
     int integrity;
     float animTimer;
@@ -65,6 +71,8 @@ public:
     bool IsClimbableType(int typeId) const;
     bool IsUnscrewableType(int typeId) const;
     bool IsCuttableType(int typeId) const;
+    bool IsAnimatedType(int typeId) const;
+    bool IsActionAnimatedType(int typeId) const;
 
     int GetCount() const { return objectCount; }
     const MapObject& GetByIndex(int index) const { return objects[index]; }
@@ -80,11 +88,29 @@ private:
     bool climbableTypes[256];
     bool unscrewableTypes[256];
     bool cuttableTypes[256];
+    bool animatedTypes[256];
+    bool actionAnimatedTypes[256];
+
+    ObjectAnimSequence animSequences[256];
+    float animFrameDuration[256];
 
     MapObject objects[MAX_OBJECTS];
     int objectCount;
 
     static void ParseRangeList(const char* listStr, bool targetArray[256]);
 };
+
+static const int GREEN_DOOR_BASE_ID = 27;
+static const int GREEN_DOOR_IDS[] = { 27, 28, 29, 31, 83 };
+static const int GREEN_DOOR_IDS_COUNT = sizeof(GREEN_DOOR_IDS) / sizeof(GREEN_DOOR_IDS[0]);
+
+static inline bool IsGreenDoor(int typeId) {
+    for (int i = 0; i < GREEN_DOOR_IDS_COUNT; ++i) {
+        if (GREEN_DOOR_IDS[i] == typeId) {
+            return true;
+        }
+    }
+    return false;
+}
 
 #endif // WORLD_OBJECTS_HPP

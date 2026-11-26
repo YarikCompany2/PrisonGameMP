@@ -10,7 +10,8 @@
 enum TileFlagType {
     TILE_FLAG_SOLID = 0,
     TILE_FLAG_CUTTABLE = 1,
-    TILE_FLAG_CHIPPABLE = 2
+    TILE_FLAG_CHIPPABLE = 2,
+    TILE_FLAG_SHADOW = 3
 };
 
 Tilemap::Tilemap() {
@@ -109,6 +110,7 @@ void Tilemap::ApplyRangeListToDatabase(const char* listStr, int flagType) {
                 if (flagType == TILE_FLAG_SOLID)     tileDatabase[id].isSolid = true;
                 if (flagType == TILE_FLAG_CUTTABLE)  tileDatabase[id].isCuttable = true;
                 if (flagType == TILE_FLAG_CHIPPABLE) tileDatabase[id].isChippable = true;
+                if (flagType == TILE_FLAG_SHADOW)    tileDatabase[id].castsShadow = true;
             }
         }
     }
@@ -148,6 +150,8 @@ bool Tilemap::LoadTilesetConfig(const char* configPath) {
                 ApplyRangeListToDatabase(val.c_str(), TILE_FLAG_CUTTABLE);
             } else if (key == "Chippable") {
                 ApplyRangeListToDatabase(val.c_str(), TILE_FLAG_CHIPPABLE);
+            } else if (key == "Shadow") {
+                ApplyRangeListToDatabase(val.c_str(), TILE_FLAG_SHADOW);
             }
         }
     }
@@ -284,6 +288,13 @@ bool Tilemap::LoadFromCmap(const char* filePath, WorldObjects* outObjects) {
     if (outObjects) {
         outObjects->LoadAtlas("assets/textures/objects.png", "assets/tilesets/objects.cfg");
         outObjects->ResolveOrientations(*this);
+
+        for (int i = 0; i < outObjects->GetCount(); ++i) {
+            const MapObject& obj = outObjects->GetByIndex(i);
+            if (obj.layer == LAYER_VENTS && !outObjects->IsDefaultSolidType(obj.typeId)) {
+                SetSolidAt(obj.tileX, obj.tileY, false, LAYER_VENTS);
+            }
+        }
     }
 
     std::cout << "Успішно завантажено оригінальну карту: \"" << prisonName << "\" ["
@@ -324,22 +335,21 @@ void Tilemap::Draw(int activeLayer, float alpha) const {
                     };
                     DrawTexturePro(tilesetTexture, grassSource, destinationRectangle, (Vector2){ 0, 0 }, 0.0f, tint);
                 }
-                continue;
-            }
+            } else {
+                int atlasColumn = (tileId - 1) / TILES_PER_COLUMN;
+                int atlasRow    = (tileId - 1) % TILES_PER_COLUMN;
+                if (atlasColumn >= 4) atlasColumn = 3;
 
-            int atlasColumn = (tileId - 1) / TILES_PER_COLUMN;
-            int atlasRow    = (tileId - 1) % TILES_PER_COLUMN;
-            if (atlasColumn >= 4) atlasColumn = 3;
+                Rectangle sourceRectangle = {
+                    (float)(atlasColumn * SOURCE_TILE_SIZE),
+                    (float)(atlasRow * SOURCE_TILE_SIZE),
+                    (float)SOURCE_TILE_SIZE,
+                    (float)SOURCE_TILE_SIZE
+                };
 
-            Rectangle sourceRectangle = {
-                (float)(atlasColumn * SOURCE_TILE_SIZE),
-                (float)(atlasRow * SOURCE_TILE_SIZE),
-                (float)SOURCE_TILE_SIZE,
-                (float)SOURCE_TILE_SIZE
-            };
-
-            if (isTextureLoaded) {
-                DrawTexturePro(tilesetTexture, sourceRectangle, destinationRectangle, (Vector2){ 0, 0 }, 0.0f, tint);
+                if (isTextureLoaded) {
+                    DrawTexturePro(tilesetTexture, sourceRectangle, destinationRectangle, (Vector2){ 0, 0 }, 0.0f, tint);
+                }
             }
         }
     }
@@ -391,6 +401,18 @@ bool Tilemap::CheckCollisionAABB(Rectangle box, int layer) const {
                 return true;
             }
         }
+    }
+    return false;
+}
+
+bool Tilemap::CastsShadowAt(int gridColumn, int gridRow, int layer) const {
+    if (layer < 0 || layer >= LAYER_COUNT) layer = LAYER_GROUND;
+    if (gridColumn < 0 || gridColumn >= mapWidth || gridRow < 0 || gridRow >= mapHeight) {
+        return true;
+    }
+    int tileId = tiles[layer][gridRow][gridColumn];
+    if (tileId > 0 && tileId < 256) {
+        return tileDatabase[tileId].castsShadow;
     }
     return false;
 }

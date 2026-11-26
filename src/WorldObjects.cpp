@@ -18,6 +18,12 @@ WorldObjects::WorldObjects() {
     memset(climbableTypes, 0, sizeof(climbableTypes));
     memset(unscrewableTypes, 0, sizeof(unscrewableTypes));
     memset(objects, 0, sizeof(objects));
+    memset(animatedTypes, 0, sizeof(animatedTypes));
+    memset(actionAnimatedTypes, 0, sizeof(actionAnimatedTypes));
+
+    for (int i = 0; i < 256; ++i) {
+        animFrameDuration[i] = 0.15f;
+    }
 }
 
 WorldObjects::~WorldObjects() {
@@ -83,7 +89,7 @@ bool WorldObjects::IsDoorType(int typeId) const {
 
 bool WorldObjects::IsDefaultSolidType(int typeId) const {
     if (typeId < 0 || typeId >= 256) return false;
-    return doorTypes[typeId] || defaultSolid[typeId] || unscrewableTypes[typeId] || cuttableTypes[typeId];
+    return doorTypes[typeId] || defaultSolid[typeId];
 }
 
 bool WorldObjects::IsClimbableType(int typeId) const {
@@ -107,6 +113,11 @@ bool WorldObjects::LoadAtlas(const char* texturePath, const char* configPath) {
     memset(climbableTypes, 0, sizeof(climbableTypes));
     memset(unscrewableTypes, 0, sizeof(unscrewableTypes));
     memset(cuttableTypes, 0, sizeof(cuttableTypes));
+    memset(animSequences, 0, sizeof(animSequences));
+
+    for (int i = 0; i < 256; ++i) {
+        animFrameDuration[i] = 0.15f;
+    }
 
     objectsTexture = LoadTexture(texturePath);
     isTextureLoaded = (objectsTexture.id > 0);
@@ -152,6 +163,39 @@ bool WorldObjects::LoadAtlas(const char* texturePath, const char* configPath) {
                 ParseRangeList(line.c_str() + 9, cuttableTypes);
             }
         }
+        else if (section == "Animation") {
+            if (line.rfind("Animated=", 0) == 0) {
+                ParseRangeList(line.c_str() + 9, animatedTypes);
+            } else if (line.rfind("ActionAnimated=", 0) == 0) {
+                ParseRangeList(line.c_str() + 15, actionAnimatedTypes);
+            } else if (line.rfind("Seq_", 0) == 0) {
+                int typeId = 0;
+                const char* eq = std::strchr(line.c_str(), '=');
+                if (eq && std::sscanf(line.c_str(), "Seq_%d=", &typeId) == 1 &&
+                    typeId >= 0 && typeId < 256) {
+                    const char* ptr = eq + 1;
+                    int len = 0;
+                    while (*ptr != '\0' && len < 32) {
+                        while (*ptr == ' ' || *ptr == '\t' || *ptr == ',') ptr++;
+                        if (*ptr == '\0' || *ptr == '#') break;
+                        char* endPtr = nullptr;
+                        long val = std::strtol(ptr, &endPtr, 10);
+                        if (endPtr == ptr) break;
+                        animSequences[typeId].frames[len++] = (int)val;
+                        ptr = endPtr;
+                    }
+                    animSequences[typeId].length = len;
+                }
+            } else if (line.rfind("Speed_", 0) == 0) {
+                int typeId = 0;
+                float speed = 0.15f;
+                if (std::sscanf(line.c_str(), "Speed_%d=%f", &typeId, &speed) == 2 &&
+                    typeId >= 0 && typeId < 256 && speed > 0.01f) {
+                    animFrameDuration[typeId] = speed;
+                }
+            }
+            
+        }
         else if (section == "Sprites") {
             int typeId = 0, dir = 0, frame = 0, x = 0, y = 0, w = 0, h = 0;
             if (std::sscanf(line.c_str(), "%d_%d_%d=%d_%d_%d_%d",
@@ -171,6 +215,21 @@ bool WorldObjects::LoadAtlas(const char* texturePath, const char* configPath) {
         }
     }
 
+    if (GREEN_DOOR_BASE_ID >= 0 && GREEN_DOOR_BASE_ID < 256) {
+        for (int i = 0; i < GREEN_DOOR_IDS_COUNT; ++i) {
+            int id = GREEN_DOOR_IDS[i];
+            if (id >= 0 && id < 256 && id != GREEN_DOOR_BASE_ID) {
+                if (spriteSets[id].dirs[0].frameCount == 0) {
+                    spriteSets[id] = spriteSets[GREEN_DOOR_BASE_ID];
+                }
+            }
+        }
+    }
+
+    std::cout << "DEBUG GREEN DOORS: 27 frames=" << spriteSets[27].dirs[0].frameCount
+              << ", 28 frames=" << spriteSets[28].dirs[0].frameCount
+              << ", 29 frames=" << spriteSets[29].dirs[0].frameCount << std::endl;
+
     for (int i = 0; i < objectCount; ++i) {
         objects[i].isSolid = IsDefaultSolidType(objects[i].typeId);
     }
@@ -182,6 +241,9 @@ bool WorldObjects::LoadAtlas(const char* texturePath, const char* configPath) {
 bool WorldObjects::AddObject(int tileX, int tileY, int typeId, int layer) {
     if (objectCount >= MAX_OBJECTS) return false;
 
+    if (typeId == 54) typeId = 1;
+    else if (typeId == 55) typeId = 9;
+
     MapObject& obj = objects[objectCount++];
     obj.tileX = tileX;
     obj.tileY = tileY;
@@ -189,6 +251,7 @@ bool WorldObjects::AddObject(int tileX, int tileY, int typeId, int layer) {
     obj.layer = layer;
     obj.dir = OBJ_DIR_DOWN;
     obj.currentFrame = 0;
+    obj.animStep = 0;
     obj.state = 0;
     obj.integrity = 100;
     obj.animTimer = 0.0f;
@@ -226,15 +289,53 @@ void WorldObjects::ResolveOrientations(const Tilemap& map) {
 }
 
 void WorldObjects::Update(float deltaTime) {
+    const float DEFAULT_ANIM_DURATION = 0.15f;
+
     for (int i = 0; i < objectCount; ++i) {
         MapObject& obj = objects[i];
+        if (obj.typeId < 0 || obj.typeId >= 256) continue;
 
         if (IsDoorType(obj.typeId) || IsUnscrewableType(obj.typeId) || IsCuttableType(obj.typeId)) {
             obj.currentFrame = obj.isOpen ? 1 : 0;
-            obj.isSolid = !obj.isOpen;
+            if (IsDefaultSolidType(obj.typeId)) {
+                obj.isSolid = !obj.isOpen;
+            }
+        }
+        else if (IsAnimatedType(obj.typeId) || IsActionAnimatedType(obj.typeId)) {
+            if (IsActionAnimatedType(obj.typeId) && !obj.isOpen) {
+                obj.currentFrame = 0;
+                obj.animStep = 0;
+                obj.animTimer = 0.0f;
+                continue;
+            }
+
+            int dir = obj.dir;
+            if (spriteSets[obj.typeId].dirs[dir].frameCount == 0) {
+                dir = OBJ_DIR_DOWN;
+            }
+
+            int count = spriteSets[obj.typeId].dirs[dir].frameCount;
+            const ObjectAnimSequence& seq = animSequences[obj.typeId];
+            float frameDuration = animFrameDuration[obj.typeId];
+
+            if (seq.length > 0) {
+                obj.animTimer += deltaTime;
+                if (obj.animTimer >= frameDuration) {
+                    obj.animTimer -= frameDuration;
+                    obj.animStep = (obj.animStep + 1) % seq.length;
+                }
+                int frame = seq.frames[obj.animStep];
+                obj.currentFrame = (frame >= 0 && frame < count) ? frame : 0;
+            }
+            else if (count > 1) {
+                obj.animTimer += deltaTime;
+                if (obj.animTimer >= frameDuration) {
+                    obj.animTimer -= frameDuration;
+                    obj.currentFrame = (obj.currentFrame + 1) % count;
+                }
+            }
         }
     }
-    (void)deltaTime;
 }
 
 void WorldObjects::Draw(int activeLayer) const {
@@ -248,7 +349,14 @@ void WorldObjects::Draw(int activeLayer) const {
         if (obj.layer != activeLayer) continue;
         if (obj.typeId < 0 || obj.typeId >= 256) continue;
 
-        const ObjectSpriteSet& set = spriteSets[obj.typeId];
+        int spriteTypeId = obj.typeId;
+        if (IsGreenDoor(obj.typeId) &&
+            GREEN_DOOR_BASE_ID >= 0 && GREEN_DOOR_BASE_ID < 256 &&
+            spriteSets[GREEN_DOOR_BASE_ID].dirs[0].frameCount > 0) {
+            spriteTypeId = GREEN_DOOR_BASE_ID;
+        }
+
+        const ObjectSpriteSet& set = spriteSets[spriteTypeId];
         int dir = obj.dir;
         if (set.dirs[dir].frameCount == 0) {
             dir = OBJ_DIR_DOWN;
@@ -267,7 +375,18 @@ void WorldObjects::Draw(int activeLayer) const {
         float drawX = (float)(obj.tileX * SCREEN_TILE_SIZE);
         float drawY = (float)(obj.tileY * SCREEN_TILE_SIZE);
 
-        if (anchorBottom[obj.typeId]) {
+        if (obj.typeId == 49) {
+            drawX = (float)(obj.tileX * SCREEN_TILE_SIZE) + ((float)SCREEN_TILE_SIZE - dstW) * 0.5f;
+            drawY = (float)(obj.tileY * SCREEN_TILE_SIZE) + ((float)SCREEN_TILE_SIZE - dstH) * 0.5f;
+            Rectangle dst = { drawX, drawY, dstW, dstH };
+
+            BeginBlendMode(BLEND_ADDITIVE);
+            DrawTexturePro(objectsTexture, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, Fade(WHITE, 0.35f));
+            EndBlendMode();
+            continue;
+        }
+
+        if (anchorBottom[spriteTypeId]) {
             drawY = (float)((obj.tileY + 1) * SCREEN_TILE_SIZE) - dstH;
         }
 
@@ -300,7 +419,18 @@ void WorldObjects::DrawDebug(int activeLayer) const {
             markerColor = Fade(LIME, 0.7f);
         }
 
-        DrawRectangle((int)px + 4, (int)py + 4, SCREEN_TILE_SIZE - 8, SCREEN_TILE_SIZE - 8, markerColor);
+        int boxW = SCREEN_TILE_SIZE;
+        int boxH = SCREEN_TILE_SIZE;
+        if (obj.typeId >= 0 && obj.typeId < 256 && obj.isSolid && !anchorBottom[obj.typeId]) {
+            int dir = (spriteSets[obj.typeId].dirs[obj.dir].frameCount > 0) ? obj.dir : OBJ_DIR_DOWN;
+            if (spriteSets[obj.typeId].dirs[dir].frameCount > 0) {
+                const float scale = (float)SCREEN_TILE_SIZE / (float)SOURCE_TILE_SIZE;
+                boxW = (int)(spriteSets[obj.typeId].dirs[dir].frames[0].width * scale);
+                boxH = (int)(spriteSets[obj.typeId].dirs[dir].frames[0].height * scale);
+            }
+        }
+
+        DrawRectangle((int)px + 4, (int)py + 4, boxW - 8, boxH - 8, markerColor);
         DrawText(TextFormat("%d", obj.typeId), (int)px + 6, (int)py + 10, 10, WHITE);
     }
 }
@@ -308,15 +438,41 @@ void WorldObjects::DrawDebug(int activeLayer) const {
 bool WorldObjects::CheckCollisionAABB(Rectangle box, int layer) const {
     if (layer < 0 || layer >= Tilemap::LAYER_COUNT) layer = Tilemap::LAYER_GROUND;
 
+    const float scale = (float)SCREEN_TILE_SIZE / (float)SOURCE_TILE_SIZE;
+
     for (int i = 0; i < objectCount; ++i) {
         const MapObject& obj = objects[i];
         if (obj.layer != layer || !obj.isSolid) continue;
 
+        float colW = (float)SCREEN_TILE_SIZE;
+        float colH = (float)SCREEN_TILE_SIZE;
+
+        int spriteTypeId = obj.typeId;
+        if (IsGreenDoor(obj.typeId) &&
+            GREEN_DOOR_BASE_ID >= 0 && GREEN_DOOR_BASE_ID < 256 &&
+            spriteSets[GREEN_DOOR_BASE_ID].dirs[0].frameCount > 0) {
+            spriteTypeId = GREEN_DOOR_BASE_ID;
+        }
+
+        if (spriteTypeId >= 0 && spriteTypeId < 256 && !anchorBottom[spriteTypeId]) {
+            int dir = obj.dir;
+            if (spriteSets[spriteTypeId].dirs[dir].frameCount == 0) {
+                dir = OBJ_DIR_DOWN;
+            }
+            const ObjectAnimClip& clip = spriteSets[spriteTypeId].dirs[dir];
+            if (clip.frameCount > 0) {
+                int frameIdx = (obj.currentFrame >= 0 && obj.currentFrame < clip.frameCount) ? obj.currentFrame : 0;
+                Rectangle src = clip.frames[frameIdx];
+                if (src.width > 0.0f)  colW = src.width * scale;
+                if (src.height > 0.0f) colH = src.height * scale;
+            }
+        }
+
         Rectangle objRect = {
             (float)(obj.tileX * SCREEN_TILE_SIZE),
             (float)(obj.tileY * SCREEN_TILE_SIZE),
-            (float)SCREEN_TILE_SIZE,
-            (float)SCREEN_TILE_SIZE
+            colW,
+            colH
         };
 
         if (CheckCollisionRecs(box, objRect)) {
@@ -346,4 +502,12 @@ const MapObject* WorldObjects::GetObjectAt(int tileX, int tileY, int layer) cons
         }
     }
     return nullptr;
+}
+
+bool WorldObjects::IsAnimatedType(int typeId) const {
+    return (typeId >= 0 && typeId < 256) ? animatedTypes[typeId] : false;
+}
+
+bool WorldObjects::IsActionAnimatedType(int typeId) const {
+    return (typeId >= 0 && typeId < 256) ? actionAnimatedTypes[typeId] : false;
 }

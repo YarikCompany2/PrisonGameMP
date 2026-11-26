@@ -7,6 +7,9 @@ Game::Game(int windowWidth, int windowHeight, const char* windowTitle) {
     SetTargetFPS(60);
 
     prisonMap.LoadFromCmap("assets/maps/central_park.cmap", &worldObjects);
+    shadowMap.Rebuild(prisonMap, worldObjects, Tilemap::LAYER_GROUND);
+    itemDatabase.Load("assets/textures/items.png", "assets/items/items.cfg");
+    inventoryUI.Load("assets/textures/ui.png", "assets/tilesets/ui.cfg");
 
     entityCount = 0;
     memset(entities, 0, sizeof(entities));
@@ -47,6 +50,8 @@ Game::Game(int windowWidth, int windowHeight, const char* windowTitle) {
 
 Game::~Game() {
     network.Shutdown();
+    inventoryUI.Unload();
+    itemDatabase.Unload();
     worldObjects.Unload();
     prisonMap.Unload();
     UnloadRenderTexture(virtualScreen);
@@ -195,6 +200,10 @@ void Game::UpdatePlaying(float deltaTime) {
         entities[myIdx].currentLayer = activeLayer;
         entities[myIdx].isNoclip = showDebugObjects;
         worldCamera.target = entities[myIdx].transform.position;
+
+        if (entities[myIdx].hasInventory) {
+            inventoryUI.Update(entities[myIdx].inventory, itemDatabase, viewWidth, viewHeight, deltaTime);
+        }
     }
 }
 
@@ -227,6 +236,7 @@ void Game::DrawPlaying() {
 
         if (activeLayer == Tilemap::LAYER_VENTS) {
             prisonMap.Draw(Tilemap::LAYER_GROUND, 1.0f);
+            shadowMap.Draw(1.0f);
             worldObjects.Draw(Tilemap::LAYER_GROUND);
 
             for (int i = 0; i < entityCount; ++i) {
@@ -252,6 +262,11 @@ void Game::DrawPlaying() {
             }
         } else {
             prisonMap.Draw(activeLayer, 1.0f);
+
+            if (activeLayer == Tilemap::LAYER_GROUND) {
+                shadowMap.Draw(1.0f);
+            }
+
             worldObjects.Draw(activeLayer);
 
             for (int i = 0; i < entityCount; ++i) {
@@ -277,6 +292,15 @@ void Game::DrawPlaying() {
 
     const char* layerNames[Tilemap::LAYER_COUNT] = { "UNDERGROUND", "GROUND", "VENTS", "ROOF" };
     DrawText(TextFormat("Layer [F2]: %s", layerNames[activeLayer]), 20, 46, 16, SKYBLUE);
+
+    if (myIdx >= 0 && myIdx < entityCount && entities[myIdx].hasInventory) {
+        const Entity& me = entities[myIdx];
+        inventoryUI.Draw(
+            me.inventory, itemDatabase, me.name,
+            me.attributes.strength, me.attributes.speed, me.attributes.intellect,
+            viewWidth, viewHeight
+        );
+    }
 }
 
 void Game::DrawEntity(const Entity& currentEntity) const {

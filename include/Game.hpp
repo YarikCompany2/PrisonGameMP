@@ -4,6 +4,9 @@
 #include "Tilemap.hpp"
 #include "WorldObjects.hpp"
 #include "Network.hpp"
+#include "ShadowMap.hpp"
+#include "ItemDatabase.hpp"
+#include "InventoryUI.hpp"
 #include <cstdint>
 
 enum InputFlags {
@@ -65,4 +68,8 @@ private:
     int viewHeight;
     RenderTexture2D virtualScreen;
     Camera2D worldCamera;
+
+    ShadowMap shadowMap;
+    ItemDatabase itemDatabase;
+    InventoryUI inventoryUI;
 };

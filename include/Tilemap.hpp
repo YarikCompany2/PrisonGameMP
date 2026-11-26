@@ -9,6 +9,7 @@ struct TileProperties {
     bool isSolid;
     bool isCuttable;
     bool isChippable;
+    bool castsShadow;
 };
 
 class Tilemap {
@@ -39,6 +40,7 @@ public:
 
     bool IsSolidAt(int gridColumn, int gridRow, int layer = LAYER_GROUND) const;
     void SetSolidAt(int gridColumn, int gridRow, bool solid, int layer = LAYER_GROUND);
+    bool CastsShadowAt(int gridColumn, int gridRow, int layer = LAYER_GROUND) const;
     bool CheckCollisionAABB(Rectangle box, int layer = LAYER_GROUND) const;
 
     int GetWidth() const { return mapWidth; }
