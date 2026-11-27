@@ -60,6 +60,8 @@ bool ItemDatabase::Load(const char* texturePath, const char* configPath) {
                 currentId = parsedId;
                 items[currentId].id = currentId;
                 items[currentId].category = ITEM_CAT_ITEM;
+                items[currentId].animSpeed = 0.22f;
+                items[currentId].frameCount = 0;
                 std::snprintf(items[currentId].name, sizeof(items[currentId].name), "Item #%d", currentId);
             } else {
                 currentId = -1;
@@ -87,17 +89,28 @@ bool ItemDatabase::Load(const char* texturePath, const char* configPath) {
         } else if (key == "Damage") {
             int dmg = std::atoi(val.c_str());
             if (dmg < 1) dmg = 1;
-            if (dmg > 5) dmg = 5; // Максимум 5 урону
+            if (dmg > 5) dmg = 5;
             items[currentId].damage = dmg;
         } else if (key == "Defense") {
             items[currentId].defense = std::atoi(val.c_str());
         } else if (key == "MaxDurability") {
             items[currentId].maxDurability = std::atoi(val.c_str());
-        } else if (key == "Sprite") {
-            float x = 0, y = 0, w = 16, h = 16;
-            if (std::sscanf(val.c_str(), "%f,%f,%f,%f", &x, &y, &w, &h) == 4) {
-                items[currentId].sourceRect = (Rectangle){ x, y, w, h };
-                items[currentId].hasCustomSprite = true;
+        } else if (key == "AnimSpeed") {
+            items[currentId].animSpeed = (float)std::atof(val.c_str());
+            if (items[currentId].animSpeed <= 0.01f) items[currentId].animSpeed = 0.22f;
+        } else if (key == "Frames" || key == "Sprite") {
+            items[currentId].frameCount = 0;
+            const char* ptr = val.c_str();
+            while (*ptr != '\0' && items[currentId].frameCount < ItemDefinition::MAX_FRAMES) {
+                while (*ptr == ' ' || *ptr == '|' || *ptr == '\t') ptr++;
+                if (*ptr == '\0') break;
+
+                float x = 0, y = 0, w = 16, h = 16;
+                if (std::sscanf(ptr, "%f,%f,%f,%f", &x, &y, &w, &h) == 4) {
+                    items[currentId].frames[items[currentId].frameCount++] = (Rectangle){ x, y, w, h };
+                    items[currentId].hasCustomSprite = true;
+                }
+                while (*ptr != '\0' && *ptr != '|') ptr++;
             }
         }
     }
@@ -116,8 +129,12 @@ void ItemDatabase::DrawItemIcon(int itemId, Rectangle destRect, float alpha) con
     const ItemDefinition* def = GetItem(itemId);
     if (!def) return;
 
-    if (isTextureLoaded && def->hasCustomSprite) {
-        DrawTexturePro(atlasTexture, def->sourceRect, destRect, (Vector2){ 0, 0 }, 0.0f, Fade(WHITE, alpha));
+    if (isTextureLoaded && def->hasCustomSprite && def->frameCount > 0) {
+        int frameIdx = 0;
+        if (def->frameCount > 1) {
+            frameIdx = (int)(GetTime() / def->animSpeed) % def->frameCount;
+        }
+        DrawTexturePro(atlasTexture, def->frames[frameIdx], destRect, (Vector2){ 0, 0 }, 0.0f, Fade(WHITE, alpha));
     } else {
         // Кольорова заглушка, якщо текстури items.png ще немає
         Color badgeColor = SKYBLUE;

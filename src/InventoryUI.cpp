@@ -46,7 +46,12 @@ bool InventoryUI::Load(const char* texturePath, const char* configPath) {
     Unload();
     memset(elements, 0, sizeof(elements));
 
-    uiTexture = LoadTexture(texturePath);
+    Image img = LoadImage(texturePath);
+    if (img.data != nullptr) {
+        ImageColorReplace(&img, WHITE, BLANK);
+        uiTexture = LoadTextureFromImage(img);
+        UnloadImage(img);
+    }
     isTextureLoaded = (uiTexture.id > 0);
     if (!isTextureLoaded) {
         std::cerr << "Помилка: не вдалося завантажити UI атлас: " << texturePath << std::endl;
@@ -98,61 +103,63 @@ bool InventoryUI::Load(const char* texturePath, const char* configPath) {
     return true;
 }
 
-float InventoryUI::GetHudScale(int screenHeight) const {
-    // 6 слотів по 22px (132) + 5 проміжків по 2px (10) + відступ до вкладок 5px + вкладки 91px + відступи верх/низ 4px = 242px
-    float s = (float)screenHeight / 242.0f;
-    if (s < 1.5f) s = 1.5f;
-    return s;
-}
-
-Rectangle InventoryUI::GetSidebarRect(int screenWidth, int screenHeight) const {
-    float scale = GetHudScale(screenHeight);
-    float barW = 22.0f * scale + 8.0f;
-    return (Rectangle){
-        (float)screenWidth - barW,
-        0.0f,
-        barW,
-        (float)screenHeight
-    };
-}
-
 Rectangle InventoryUI::GetSlotScreenRect(int slotIndex, int screenWidth, int screenHeight) const {
-    float scale = GetHudScale(screenHeight);
-    float slotSize = 22.0f * scale;
-    float spacing = 2.0f * scale;
-    float marginRight = 4.0f;
-    float startY = 2.0f * scale;
+    // Базовий розмір рамки [11] = 320x240, права колонка починається на x = 296 (ширина 24px)
+    float scaleX = (float)screenWidth / 320.0f;
+    float scaleY = (float)screenHeight / 240.0f;
+
+    float baseX = 297.0f; // 1px відступ всередині 24px колонки під 22px слот
+    float baseY = 3.0f + slotIndex * 23.0f; // 6 слотів по 22px + 1px зазор = до y=140
 
     return (Rectangle){
-        (float)screenWidth - slotSize - marginRight,
-        startY + slotIndex * (slotSize + spacing),
-        slotSize,
-        slotSize
+        baseX * scaleX,
+        baseY * scaleY,
+        22.0f * scaleX,
+        22.0f * scaleY
     };
 }
 
 Rectangle InventoryUI::GetTabsScreenRect(int screenWidth, int screenHeight) const {
-    float scale = GetHudScale(screenHeight);
-    float tabW = 22.0f * scale;
-    float tabH = 91.0f * scale;
-    float marginRight = 4.0f;
+    float scaleX = (float)screenWidth / 320.0f;
+    float scaleY = (float)screenHeight / 240.0f;
+
+    float baseX = 297.0f;
+    float baseY = 144.0f; // Одразу під 6-м слотом, висота 91px (до y=235, якраз над нижньою планкою)
 
     return (Rectangle){
-        (float)screenWidth - tabW - marginRight,
-        (float)screenHeight - tabH - 2.0f * scale,
-        tabW,
-        tabH
+        baseX * scaleX,
+        baseY * scaleY,
+        22.0f * scaleX,
+        91.0f * scaleY
     };
 }
 
-void InventoryUI::Update(InventoryComponent& inv, const ItemDatabase& itemDb, int screenWidth, int screenHeight, float deltaTime) {
+bool InventoryUI::IsSlotSelectable(const InventoryComponent& inv, const ItemDatabase& itemDb, int slotIndex) const {
+    if (slotIndex < 0 || slotIndex >= InventoryComponent::SLOT_COUNT) return false;
+    return itemDb.GetItem(inv.slots[slotIndex].itemId) != nullptr;
+}
+
+bool InventoryUI::Update(InventoryComponent& inv, const ItemDatabase& itemDb, int screenWidth, int screenHeight, float deltaTime, int* outDropSlot) {
+    if (outDropSlot) *outDropSlot = -1;
+    bool dropRequested = false;
+
     pulseTimer += deltaTime;
+
+    auto canSelectSlot = [&](int idx) -> bool {
+        if (idx < 0 || idx >= InventoryComponent::SLOT_COUNT) return false;
+        return itemDb.GetItem(inv.slots[idx].itemId) != nullptr;
+    };
+
+    Vector2 rawMouse = GetMousePosition();
+    float scaleX = (GetScreenWidth() > 0) ? ((float)screenWidth / (float)GetScreenWidth()) : 1.0f;
+    float scaleY = (GetScreenHeight() > 0) ? ((float)screenHeight / (float)GetScreenHeight()) : 1.0f;
+    Vector2 mouse = { rawMouse.x * scaleX, rawMouse.y * scaleY };
 
     if (activeTab == HUD_TAB_NONE) {
         for (int i = 0; i < InventoryComponent::SLOT_COUNT; ++i) {
             if (IsKeyPressed(KEY_ONE + i) || IsKeyPressed(KEY_KP_1 + i)) {
-                if (inv.slots[i].itemId > 0 && inv.selectedSlot != i) {
-                    inv.selectedSlot = i;
+                if (canSelectSlot(i)) {
+                    inv.selectedSlot = (inv.selectedSlot == i) ? -1 : i;
                     pulseTimer = 0.0f;
                 }
             }
@@ -161,13 +168,13 @@ void InventoryUI::Update(InventoryComponent& inv, const ItemDatabase& itemDb, in
         float wheel = GetMouseWheelMove();
         if (wheel != 0.0f) {
             int dir = (wheel < 0.0f) ? 1 : -1;
-            int start = (inv.selectedSlot >= 0 && inv.selectedSlot < InventoryComponent::SLOT_COUNT)
+            int start = canSelectSlot(inv.selectedSlot)
                 ? inv.selectedSlot
                 : (dir > 0 ? InventoryComponent::SLOT_COUNT - 1 : 0);
 
             for (int step = 1; step <= InventoryComponent::SLOT_COUNT; ++step) {
                 int candidate = (start + dir * step + InventoryComponent::SLOT_COUNT * 2) % InventoryComponent::SLOT_COUNT;
-                if (inv.slots[candidate].itemId > 0) {
+                if (canSelectSlot(candidate)) {
                     if (inv.selectedSlot != candidate) {
                         inv.selectedSlot = candidate;
                         pulseTimer = 0.0f;
@@ -185,48 +192,50 @@ void InventoryUI::Update(InventoryComponent& inv, const ItemDatabase& itemDb, in
         activeTab = HUD_TAB_NONE;
     }
 
-    Vector2 mouse = GetMousePosition();
     hoveredSlot = -1;
+    bool clickedOnSlot = false;
 
     for (int i = 0; i < InventoryComponent::SLOT_COUNT; ++i) {
         Rectangle r = GetSlotScreenRect(i, screenWidth, screenHeight);
         if (CheckCollisionPointRec(mouse, r)) {
             hoveredSlot = i;
 
-            if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && inv.slots[i].itemId > 0) {
-                if (inv.selectedSlot != i) {
-                    inv.selectedSlot = i;
-                    pulseTimer = 0.0f;
+            if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                clickedOnSlot = true;
+                if (canSelectSlot(i)) {
+                    // Повторний ЛКМ по вже вибраному одягу/зброї одягає його; перший ЛКМ — виділяє
+                    const ItemDefinition* def = itemDb.GetItem(inv.slots[i].itemId);
+                    if (inv.selectedSlot == i && def && def->category == ITEM_CAT_WEAPON) {
+                        ItemSlot tmp = inv.equippedWeapon;
+                        inv.equippedWeapon = inv.slots[i];
+                        inv.slots[i] = tmp;
+                    } else if (inv.selectedSlot == i && def && def->category == ITEM_CAT_OUTFIT) {
+                        ItemSlot tmp = inv.equippedOutfit;
+                        inv.equippedOutfit = inv.slots[i];
+                        inv.slots[i] = tmp;
+                    } else {
+                        inv.selectedSlot = (inv.selectedSlot == i) ? -1 : i;
+                        pulseTimer = 0.0f;
+                    }
+                } else {
+                    inv.selectedSlot = -1;
                 }
             }
 
-            if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON)) {
-                const ItemDefinition* def = itemDb.GetItem(inv.slots[i].itemId);
-                if (def && def->category == ITEM_CAT_WEAPON) {
-                    ItemSlot tmp = inv.equippedWeapon;
-                    inv.equippedWeapon = inv.slots[i];
-                    inv.slots[i] = tmp;
-                } else if (def && def->category == ITEM_CAT_OUTFIT) {
-                    ItemSlot tmp = inv.equippedOutfit;
-                    inv.equippedOutfit = inv.slots[i];
-                    inv.slots[i] = tmp;
-                }
+            // ПКМ по непорожньому слоту — запит на скидання предмета на землю
+            if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) && canSelectSlot(i)) {
+                if (outDropSlot) *outDropSlot = i;
+                dropRequested = true;
             }
         }
     }
 
-    if (inv.selectedSlot < 0 || inv.selectedSlot >= InventoryComponent::SLOT_COUNT || inv.slots[inv.selectedSlot].itemId <= 0) {
-        int fallbackSlot = -1;
-        for (int i = 0; i < InventoryComponent::SLOT_COUNT; ++i) {
-            if (inv.slots[i].itemId > 0) {
-                fallbackSlot = i;
-                break;
-            }
-        }
-        if (inv.selectedSlot != fallbackSlot) {
-            inv.selectedSlot = fallbackSlot;
-            pulseTimer = 0.0f;
-        }
+    if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && !clickedOnSlot) {
+        inv.selectedSlot = -1;
+    }
+
+    if (inv.selectedSlot != -1 && !canSelectSlot(inv.selectedSlot)) {
+        inv.selectedSlot = -1;
     }
 
     Rectangle tabsRect = GetTabsScreenRect(screenWidth, screenHeight);
@@ -272,27 +281,49 @@ void InventoryUI::Update(InventoryComponent& inv, const ItemDatabase& itemDb, in
             }
         }
     }
+
+    return dropRequested;
 }
 
 void InventoryUI::Draw(const InventoryComponent& inv, const ItemDatabase& itemDb,
-                       const char* playerName, int strength, int speed, int intellect,
+                       const char* playerName, int money, int health, int heat, int fatigue,
+                       int strength, int speed, int intellect,
                        int screenWidth, int screenHeight) const {
     if (!isTextureLoaded) return;
-    
-    Rectangle sidebar = GetSidebarRect(screenWidth, screenHeight);
-    DrawRectangleRec(sidebar, (Color){ 20, 20, 20, 240 });
-    DrawLine((int)sidebar.x, 0, (int)sidebar.x, screenHeight, (Color){ 10, 10, 10, 255 });
+
+    if (elements[11].frameCount > 0) {
+        Rectangle fullScreen = { 0.0f, 0.0f, (float)screenWidth, (float)screenHeight };
+        DrawTexturePro(uiTexture, elements[11].frames[0], fullScreen, (Vector2){ 0, 0 }, 0.0f, WHITE);
+    }
+
+    float scaleX = (float)screenWidth / 320.0f;
+    float scaleY = (float)screenHeight / 240.0f;
+    float hudScale = (scaleX < scaleY) ? scaleX : scaleY;
+
+    float statX = 4.0f * scaleX;
+    float statY = 4.0f * scaleY;
+    float rowStep = 14.0f * scaleY;
+
+    DrawGlyphStat(12, money, statX, statY, hudScale);
+    DrawGlyphStat(13, health, statX, statY + rowStep, hudScale);
+    DrawGlyphPercentStat(14, heat, statX, statY + rowStep * 2.0f, hudScale, true);
+    DrawGlyphPercentStat(15, fatigue, statX, statY + rowStep * 3.0f, hudScale, true);
+
+    int barFontSize = (int)(7.0f * scaleY);
+    if (barFontSize < 12) barFontSize = 12;
+    DrawText("08:00 - Morning Roll Call", (int)(26.0f * scaleX), (int)(229.0f * scaleY), barFontSize, RAYWHITE);
 
     for (int i = 0; i < InventoryComponent::SLOT_COUNT; ++i) {
         int elemId = i + 1;
         const UiSpriteElement& elem = elements[elemId];
         if (elem.frameCount <= 0) continue;
 
+        bool isSelected = (i == inv.selectedSlot) && IsSlotSelectable(inv, itemDb, i);
         int frameIdx = 0;
-        if (i == inv.selectedSlot && elem.frameCount >= 3) {
+        if (isSelected && elem.frameCount >= 3) {
             int phase = (int)(pulseTimer / elem.animSpeed) % 2;
             frameIdx = (phase == 0) ? 1 : 2;
-        } else if (i == inv.selectedSlot && elem.frameCount == 2) {
+        } else if (isSelected && elem.frameCount == 2) {
             frameIdx = 1;
         }
 
@@ -388,4 +419,108 @@ void InventoryUI::Draw(const InventoryComponent& inv, const ItemDatabase& itemDb
             DrawText(tipText, (int)tipX, (int)tipY, 16, tipColor);
         }
     }
+}
+
+void InventoryUI::DrawGlyphStat(int elemId, int value, float x, float y, float scale) const {
+    if (elemId <= 0 || elemId >= MAX_UI_ELEMENTS) return;
+    const UiSpriteElement& elem = elements[elemId];
+    if (elem.frameCount < 11) return;
+
+    // 1. Знаходимо найбільшу висоту в рядку для вирівнювання по нижньому краю (baseline)
+    float rowH = 0.0f;
+    for (int f = 0; f < elem.frameCount; ++f) {
+        if (elem.frames[f].height > rowH) rowH = elem.frames[f].height;
+    }
+
+    // 2. Іконка центрується у фіксованій колонці шириною 12px (базових), щоб цифри у всіх рядках стартували з одного X
+    const float iconColW = 10.0f * scale;
+    Rectangle iconSrc = elem.frames[0];
+    float iconW = iconSrc.width * scale;
+    float iconOffsetX = (iconColW - iconW) * 0.5f;
+    if (iconOffsetX < 0.0f) iconOffsetX = 0.0f;
+    float iconOffsetY = (rowH - iconSrc.height) * scale;
+
+    DrawTexturePro(uiTexture, iconSrc, (Rectangle){ x + iconOffsetX, y + iconOffsetY, iconW, iconSrc.height * scale }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+
+    // 3. Цифри починаються одразу після 10px колонки іконки (+1px зазор) з рівним кроком
+    float maxDigitW = 0.0f;
+    for (int d = 1; d <= 10; ++d) {
+        if (elem.frames[d].width > maxDigitW) maxDigitW = elem.frames[d].width;
+    }
+    const float charAdvance = (maxDigitW + 2.0f) * scale;
+    float cursorX = x + 11.0f * scale;
+
+    const char* numStr = TextFormat("%d", value);
+    for (int i = 0; numStr[i] != '\0'; ++i) {
+        int digit = numStr[i] - '0';
+        if (digit >= 0 && digit <= 9) {
+            Rectangle dSrc = elem.frames[digit + 1];
+            float drawW = dSrc.width * scale;
+            float offsetX = (charAdvance - drawW) * 0.5f;
+            float offsetY = (rowH - dSrc.height) * scale;
+
+            if (i == 0) cursorX -= offsetX;
+
+            DrawTexturePro(uiTexture, dSrc, (Rectangle){ cursorX + offsetX, y + offsetY, drawW, dSrc.height * scale }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+            cursorX += charAdvance;
+        }
+    }
+}
+
+void InventoryUI::DrawGlyphPercentStat(int elemId, int value, float x, float y, float scale, bool percentFirst) const {
+    if (elemId <= 0 || elemId >= MAX_UI_ELEMENTS) return;
+    const UiSpriteElement& elem = elements[elemId];
+    if (elem.frameCount < 12) return;
+
+    int pctIdx = percentFirst ? 0 : 11;
+    int iconIdx = percentFirst ? 1 : 0;
+    int digitOffset = percentFirst ? 2 : 1;
+
+    float rowH = 0.0f;
+    for (int f = 0; f < elem.frameCount; ++f) {
+        if (elem.frames[f].height > rowH) rowH = elem.frames[f].height;
+    }
+
+    // 1. Іконка у тій самій фіксованій колонці 12px
+    const float iconColW = 10.0f * scale;
+    Rectangle iconSrc = elem.frames[iconIdx];
+    float iconW = iconSrc.width * scale;
+    float iconOffsetX = (iconColW - iconW) * 0.5f;
+    if (iconOffsetX < 0.0f) iconOffsetX = 0.0f;
+    float iconOffsetY = (rowH - iconSrc.height) * scale;
+
+    DrawTexturePro(uiTexture, iconSrc, (Rectangle){ x + iconOffsetX, y + iconOffsetY, iconW, iconSrc.height * scale }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+
+    // 2. Цифри стартують з того ж X (11px), що й у грошей/здоров'я
+    float maxDigitW = 0.0f;
+    for (int d = 0; d < 10; ++d) {
+        if (elem.frames[d + digitOffset].width > maxDigitW) maxDigitW = elem.frames[d + digitOffset].width;
+    }
+    const float charAdvance = (maxDigitW + 2.0f) * scale;
+    float cursorX = x + 11.0f * scale;
+
+    const char* numStr = TextFormat("%d", value);
+    for (int i = 0; numStr[i] != '\0'; ++i) {
+        int digit = numStr[i] - '0';
+        if (digit >= 0 && digit <= 9) {
+            Rectangle dSrc = elem.frames[digit + digitOffset];
+            float drawW = dSrc.width * scale;
+            float offsetX = (charAdvance - drawW) * 0.5f;
+            float offsetY = (rowH - dSrc.height) * scale;
+
+            if (i == 0) cursorX -= offsetX;
+
+            DrawTexturePro(uiTexture, dSrc, (Rectangle){ cursorX + offsetX, y + offsetY, drawW, dSrc.height * scale }, (Vector2){ 0, 0 }, 0.0f, WHITE);
+            cursorX += charAdvance;
+        }
+    }
+
+    // 3. Знак '%' вирівняний по нижньому краю рядка
+    Rectangle pctSrc = elem.frames[pctIdx];
+    float pctW = pctSrc.width * scale;
+    float pctOffsetX = (charAdvance - pctW) * 0.5f;
+    if (pctOffsetX < 0.0f) pctOffsetX = 0.0f;
+    float pctOffsetY = (rowH - pctSrc.height) * scale;
+
+    DrawTexturePro(uiTexture, pctSrc, (Rectangle){ cursorX + pctOffsetX, y + pctOffsetY, pctW, pctSrc.height * scale }, (Vector2){ 0, 0 }, 0.0f, WHITE);
 }

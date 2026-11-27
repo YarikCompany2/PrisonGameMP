@@ -11,7 +11,7 @@ enum HudTabType {
 };
 
 struct UiSpriteElement {
-    static const int MAX_FRAMES = 8;
+    static const int MAX_FRAMES = 16;
     Rectangle frames[MAX_FRAMES];
     int frameCount;
     float animSpeed;
@@ -27,9 +27,10 @@ public:
     bool Load(const char* texturePath, const char* configPath);
     void Unload();
 
-    void Update(InventoryComponent& inv, const ItemDatabase& itemDb, int screenWidth, int screenHeight, float deltaTime);
+    bool Update(InventoryComponent& inv, const ItemDatabase& itemDb, int screenWidth, int screenHeight, float deltaTime, int* outDropSlot = nullptr);
     void Draw(const InventoryComponent& inv, const ItemDatabase& itemDb,
-              const char* playerName, int strength, int speed, int intellect,
+              const char* playerName, int money, int health, int heat, int fatigue,
+              int strength, int speed, int intellect,
               int screenWidth, int screenHeight) const;
 
     bool IsModalOpen() const { return activeTab != HUD_TAB_NONE; }
@@ -44,8 +45,9 @@ private:
     int hoveredSlot;
 
     void ParseFrames(const char* str, UiSpriteElement& outElem);
-    float GetHudScale(int screenHeight) const;
-    Rectangle GetSidebarRect(int screenWidth, int screenHeight) const;
+    bool IsSlotSelectable(const InventoryComponent& inv, const ItemDatabase& itemDb, int slotIndex) const;
     Rectangle GetSlotScreenRect(int slotIndex, int screenWidth, int screenHeight) const;
     Rectangle GetTabsScreenRect(int screenWidth, int screenHeight) const;
+    void DrawGlyphStat(int elemId, int value, float x, float y, float scale) const;
+    void DrawGlyphPercentStat(int elemId, int value, float x, float y, float scale, bool percentFirst = true) const;
 };

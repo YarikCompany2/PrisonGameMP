@@ -27,6 +27,22 @@ enum PrisonJobType {
     JOB_METALSHOP
 };
 
+enum CharacterDirection {
+    CHAR_DIR_DOWN  = 0,
+    CHAR_DIR_RIGHT = 1,
+    CHAR_DIR_UP    = 2,
+    CHAR_DIR_LEFT  = 3
+};
+
+struct CharacterAppearance {
+    char bodyId[32];
+    char outfitId[32];
+    int direction;
+    float animTimer;
+    int animFrame;
+    bool isMoving;
+};
+
 struct Transform2D {
     Vector2 position;
     Vector2 size;
@@ -59,6 +75,7 @@ struct JobComponent {
 };
 
 struct PlayerNeeds {
+    int money;
     int fatigue;
     int heat;
 };
@@ -96,6 +113,9 @@ public:
 
     bool hasPlayerNeeds;
     PlayerNeeds playerNeeds;
+
+    bool hasAppearance;
+    CharacterAppearance appearance;
 
     bool isActive;
 

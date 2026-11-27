@@ -3,6 +3,7 @@
 #include <cstring>
 
 Game::Game(int windowWidth, int windowHeight, const char* windowTitle) {
+    SetConfigFlags(FLAG_VSYNC_HINT);
     InitWindow(windowWidth, windowHeight, windowTitle);
     SetTargetFPS(60);
 
@@ -10,6 +11,7 @@ Game::Game(int windowWidth, int windowHeight, const char* windowTitle) {
     shadowMap.Rebuild(prisonMap, worldObjects, Tilemap::LAYER_GROUND);
     itemDatabase.Load("assets/textures/items.png", "assets/items/items.cfg");
     inventoryUI.Load("assets/textures/ui.png", "assets/tilesets/ui.cfg");
+    characterRenderer.Load("assets/textures/characters.png", "assets/characters/characters.cfg");
 
     entityCount = 0;
     memset(entities, 0, sizeof(entities));
@@ -42,14 +44,23 @@ Game::Game(int windowWidth, int windowHeight, const char* windowTitle) {
 
     activeLayer = Tilemap::LAYER_GROUND;
 
-    worldCamera.target = entities[0].transform.position;
-    worldCamera.offset = (Vector2){ (float)viewWidth / 2.0f, (float)viewHeight / 2.0f };
-    worldCamera.rotation = 0.0f;
-    worldCamera.zoom = 1.5f;
+    gameCamera.Init(viewWidth, viewHeight, 1.5f);
+    float sidebarHalfW = ((float)viewHeight / 240.0f) * 11.0f;
+    Vector2 startCenter = {
+        entities[0].transform.position.x + entities[0].transform.size.x * 0.5f,
+        entities[0].transform.position.y + entities[0].transform.size.y * 0.5f
+    };
+    gameCamera.SetTargetImmediate(
+        startCenter,
+        sidebarHalfW,
+        (float)(prisonMap.GetWidth() * Tilemap::SCREEN_TILE_SIZE),
+        (float)(prisonMap.GetHeight() * Tilemap::SCREEN_TILE_SIZE)
+    );
 }
 
 Game::~Game() {
     network.Shutdown();
+    characterRenderer.Unload();
     inventoryUI.Unload();
     itemDatabase.Unload();
     worldObjects.Unload();
@@ -83,44 +94,106 @@ uint8_t Game::ReadLocalInput() const {
 }
 
 void Game::SimulateEntityMovement(Entity& entity, uint8_t inputButtons, float deltaTime) {
-    float moveX = 0.0f;
-    float moveY = 0.0f;
+    float rawX = 0.0f;
+    float rawY = 0.0f;
 
-    if (inputButtons & INPUT_UP)    moveY -= 1.0f;
-    if (inputButtons & INPUT_DOWN)  moveY += 1.0f;
-    if (inputButtons & INPUT_LEFT)  moveX -= 1.0f;
-    if (inputButtons & INPUT_RIGHT) moveX += 1.0f;
+    if (inputButtons & INPUT_UP)    rawY -= 1.0f;
+    if (inputButtons & INPUT_DOWN)  rawY += 1.0f;
+    if (inputButtons & INPUT_LEFT)  rawX -= 1.0f;
+    if (inputButtons & INPUT_RIGHT) rawX += 1.0f;
 
-    if (moveX != 0.0f && moveY != 0.0f) {
-        const float invSqrt2 = 0.70710678f;
-        moveX *= invSqrt2;
-        moveY *= invSqrt2;
-    }
-
-    if (moveX == 0.0f && moveY == 0.0f) return;
+    if (rawX == 0.0f && rawY == 0.0f) return;
 
     float movementSpeed = 160.0f;
     if (entity.hasAttributes) {
         movementSpeed += entity.attributes.speed * 2.5f;
     }
 
-    bool ignoreCollisions = showDebugObjects &&
-        (entity.controller == CONTROLLER_LOCAL_PLAYER || entity.controller == CONTROLLER_NETWORK_PLAYER);
+    auto isBlocked = [&](float testX, float testY) -> bool {
+        if (entity.isNoclip) return false;
+        Rectangle box = { testX, testY, entity.transform.size.x, entity.transform.size.y };
+        return prisonMap.CheckCollisionAABB(box, entity.currentLayer) ||
+               worldObjects.CheckCollisionAABB(box, entity.currentLayer);
+    };
 
-    float nextX = entity.transform.position.x + moveX * movementSpeed * deltaTime;
-    Rectangle hitboxX = { nextX, entity.transform.position.y, entity.transform.size.x, entity.transform.size.y };
-    if (entity.isNoclip ||
-        (!prisonMap.CheckCollisionAABB(hitboxX, entity.currentLayer) &&
-         !worldObjects.CheckCollisionAABB(hitboxX, entity.currentLayer))) {
-        entity.transform.position.x = nextX;
-    }
+    float totalStep = movementSpeed * deltaTime;
+    int subSteps = (int)ceilf(totalStep);
+    if (subSteps < 1) subSteps = 1;
+    float step = totalStep / (float)subSteps;
 
-    float nextY = entity.transform.position.y + moveY * movementSpeed * deltaTime;
-    Rectangle hitboxY = { entity.transform.position.x, nextY, entity.transform.size.x, entity.transform.size.y };
-    if (entity.isNoclip ||
-        (!prisonMap.CheckCollisionAABB(hitboxY, entity.currentLayer) &&
-         !worldObjects.CheckCollisionAABB(hitboxY, entity.currentLayer))) {
-        entity.transform.position.y = nextY;
+    const float maxCornerSnap = 10.0f;
+
+    for (int s = 0; s < subSteps; ++s) {
+        bool canMoveX = (rawX != 0.0f) && !isBlocked(entity.transform.position.x + rawX * step, entity.transform.position.y);
+        bool canMoveY = (rawY != 0.0f) && !isBlocked(entity.transform.position.x, entity.transform.position.y + rawY * step);
+
+        float moveX = canMoveX ? rawX : 0.0f;
+        float moveY = canMoveY ? rawY : 0.0f;
+
+        if (moveX != 0.0f && moveY != 0.0f) {
+            const float invSqrt2 = 0.70710678f;
+            moveX *= invSqrt2;
+            moveY *= invSqrt2;
+        }
+
+        bool movedX = false;
+        bool movedY = false;
+
+        if (moveX != 0.0f) {
+            float nextX = entity.transform.position.x + moveX * step;
+            if (!isBlocked(nextX, entity.transform.position.y)) {
+                entity.transform.position.x = nextX;
+                movedX = true;
+            }
+        }
+
+        if (moveY != 0.0f) {
+            float nextY = entity.transform.position.y + moveY * step;
+            if (!isBlocked(entity.transform.position.x, nextY)) {
+                entity.transform.position.y = nextY;
+                movedY = true;
+            }
+        }
+
+        // Corner Correction спрацьовує ТІЛЬКИ якщо ми ще не рухалися по перпендикулярній осі (!movedX / !movedY),
+        // щоб ніколи не подвоювати крок і не створювати ривків вздовж стін.
+        if (rawY != 0.0f && !canMoveY && !movedX) {
+            float probeY = entity.transform.position.y + rawY * step;
+            for (float offset = 1.0f; offset <= maxCornerSnap; offset += 1.0f) {
+                if (rawX <= 0.0f &&
+                    !isBlocked(entity.transform.position.x - offset, probeY) &&
+                    !isBlocked(entity.transform.position.x - offset, entity.transform.position.y)) {
+                    float slide = (step < offset) ? step : offset;
+                    entity.transform.position.x -= slide;
+                    break;
+                }
+                if (rawX >= 0.0f &&
+                    !isBlocked(entity.transform.position.x + offset, probeY) &&
+                    !isBlocked(entity.transform.position.x + offset, entity.transform.position.y)) {
+                    float slide = (step < offset) ? step : offset;
+                    entity.transform.position.x += slide;
+                    break;
+                }
+            }
+        } else if (rawX != 0.0f && !canMoveX && !movedY) {
+            float probeX = entity.transform.position.x + rawX * step;
+            for (float offset = 1.0f; offset <= maxCornerSnap; offset += 1.0f) {
+                if (rawY <= 0.0f &&
+                    !isBlocked(probeX, entity.transform.position.y - offset) &&
+                    !isBlocked(entity.transform.position.x, entity.transform.position.y - offset)) {
+                    float slide = (step < offset) ? step : offset;
+                    entity.transform.position.y -= slide;
+                    break;
+                }
+                if (rawY >= 0.0f &&
+                    !isBlocked(probeX, entity.transform.position.y + offset) &&
+                    !isBlocked(entity.transform.position.x, entity.transform.position.y + offset)) {
+                    float slide = (step < offset) ? step : offset;
+                    entity.transform.position.y += slide;
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -178,9 +251,39 @@ void Game::UpdatePlaying(float deltaTime) {
         }
     }
 
+    if (IsKeyPressed(KEY_F5)) {
+        if (myIdx >= 0 && myIdx < entityCount && entities[myIdx].hasInventory) {
+            InventoryComponent& inv = entities[myIdx].inventory;
+            for (int keyId = 1; keyId <= 5; ++keyId) {
+                bool alreadyHas = false;
+                for (int s = 0; s < InventoryComponent::SLOT_COUNT; ++s) {
+                    if (inv.slots[s].itemId == keyId) {
+                        alreadyHas = true;
+                        break;
+                    }
+                }
+                if (alreadyHas) continue;
+
+                for (int s = 0; s < InventoryComponent::SLOT_COUNT; ++s) {
+                    if (inv.slots[s].itemId == 0) {
+                        const ItemDefinition* def = itemDatabase.GetItem(keyId);
+                        inv.slots[s].itemId = keyId;
+                        inv.slots[s].durability = (def && def->maxDurability > 0) ? def->maxDurability : 100;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     worldObjects.Update(deltaTime);
 
     uint8_t localButtons = ReadLocalInput();
+
+    Vector2 prevPositions[MAX_ENTITIES];
+    for (int i = 0; i < entityCount; ++i) {
+        prevPositions[i] = entities[i].transform.position;
+    }
 
     if (network.GetMode() == NET_MODE_HOST) {
         if (entities[0].isActive) {
@@ -191,18 +294,76 @@ void Game::UpdatePlaying(float deltaTime) {
                 SimulateEntityMovement(entities[i], network.GetPlayerInput(i), deltaTime);
             }
         }
+    } else if (network.GetMode() == NET_MODE_CLIENT) {
+        if (myIdx >= 0 && myIdx < entityCount && entities[myIdx].isActive) {
+            SimulateEntityMovement(entities[myIdx], localButtons, deltaTime);
+        }
     }
 
     network.Sync(entities, entityCount, localButtons, deltaTime);
+
+    for (int i = 0; i < entityCount; ++i) {
+        if (entities[i].isActive) {
+            Vector2 moveDelta = {
+                entities[i].transform.position.x - prevPositions[i].x,
+                entities[i].transform.position.y - prevPositions[i].y
+            };
+            characterRenderer.UpdateEntityAnimation(entities[i], moveDelta, deltaTime);
+        }
+    }
 
     myIdx = network.GetLocalPlayerIndex();
     if (myIdx >= 0 && myIdx < entityCount) {
         entities[myIdx].currentLayer = activeLayer;
         entities[myIdx].isNoclip = showDebugObjects;
-        worldCamera.target = entities[myIdx].transform.position;
 
+        float sidebarHalfW = ((float)viewHeight / 242.0f) * 11.0f;
+        Vector2 playerCenter = {
+            entities[myIdx].transform.position.x + entities[myIdx].transform.size.x * 0.5f,
+            entities[myIdx].transform.position.y + entities[myIdx].transform.size.y * 0.5f
+        };
+        gameCamera.Update(
+            playerCenter,
+            sidebarHalfW,
+            (float)(prisonMap.GetWidth() * Tilemap::SCREEN_TILE_SIZE),
+            (float)(prisonMap.GetHeight() * Tilemap::SCREEN_TILE_SIZE),
+            deltaTime
+        );
+
+        int dropSlot = -1;
+        bool droppedFromUI = false;
         if (entities[myIdx].hasInventory) {
-            inventoryUI.Update(entities[myIdx].inventory, itemDatabase, viewWidth, viewHeight, deltaTime);
+            droppedFromUI = inventoryUI.Update(entities[myIdx].inventory, itemDatabase, viewWidth, viewHeight, deltaTime, &dropSlot);
+        }
+
+        // 1. Скидання предмета на поточний тайл при ПКМ по слоту інвентаря
+        if (droppedFromUI && dropSlot >= 0) {
+            int tileX = (int)floorf(playerCenter.x / (float)Tilemap::SCREEN_TILE_SIZE);
+            int tileY = (int)floorf(playerCenter.y / (float)Tilemap::SCREEN_TILE_SIZE);
+            Rectangle tileBox = {
+                tileX * (float)Tilemap::SCREEN_TILE_SIZE + 4.0f,
+                tileY * (float)Tilemap::SCREEN_TILE_SIZE + 4.0f,
+                (float)Tilemap::SCREEN_TILE_SIZE - 8.0f,
+                (float)Tilemap::SCREEN_TILE_SIZE - 8.0f
+            };
+            bool blocked = prisonMap.CheckCollisionAABB(tileBox, entities[myIdx].currentLayer);
+            network.TryDropItem(entities, entityCount, myIdx, dropSlot, blocked);
+        }
+        // 2. Підбір лежачого предмета з землі при ПКМ у ігровому світі
+        else if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) && !inventoryUI.IsModalOpen()) {
+            Vector2 rawMouse = GetMousePosition();
+            float scaleX = (GetScreenWidth() > 0) ? ((float)viewWidth / (float)GetScreenWidth()) : 1.0f;
+            float scaleY = (GetScreenHeight() > 0) ? ((float)viewHeight / (float)GetScreenHeight()) : 1.0f;
+            Vector2 virtualMouse = { rawMouse.x * scaleX, rawMouse.y * scaleY };
+
+            Vector2 worldMouse = GetScreenToWorld2D(virtualMouse, gameCamera.GetRaw());
+            int hoverTileX = (int)floorf(worldMouse.x / (float)Tilemap::SCREEN_TILE_SIZE);
+            int hoverTileY = (int)floorf(worldMouse.y / (float)Tilemap::SCREEN_TILE_SIZE);
+
+            int droppedIdx = network.FindDroppedItemAtTile(hoverTileX, hoverTileY, entities[myIdx].currentLayer);
+            if (droppedIdx != -1) {
+                network.TryPickupItem(entities, entityCount, myIdx, droppedIdx);
+            }
         }
     }
 }
@@ -232,12 +393,31 @@ void Game::DrawEnterIP() {
 void Game::DrawPlaying() {
     ClearBackground(BLACK);
 
-    BeginMode2D(worldCamera);
+    auto drawDroppedLayer = [&](int layer) {
+        const DroppedItem* items = network.GetDroppedItems();
+        int maxItems = network.GetDroppedItemCount();
+        const float tileSize = (float)Tilemap::SCREEN_TILE_SIZE;
+
+        for (int i = 0; i < maxItems; ++i) {
+            if (!items[i].isActive || items[i].layer != (uint8_t)layer) continue;
+
+            Rectangle itemRect = {
+                items[i].tileX * tileSize,
+                items[i].tileY * tileSize,
+                tileSize,
+                tileSize
+            };
+            itemDatabase.DrawItemIcon(items[i].itemId, itemRect, 1.0f);
+        }
+    };
+
+    BeginMode2D(gameCamera.GetRaw());
 
         if (activeLayer == Tilemap::LAYER_VENTS) {
             prisonMap.Draw(Tilemap::LAYER_GROUND, 1.0f);
             shadowMap.Draw(1.0f);
             worldObjects.Draw(Tilemap::LAYER_GROUND);
+            drawDroppedLayer(Tilemap::LAYER_GROUND);
 
             for (int i = 0; i < entityCount; ++i) {
                 if (entities[i].isActive && entities[i].currentLayer == Tilemap::LAYER_GROUND) {
@@ -254,6 +434,7 @@ void Game::DrawPlaying() {
 
             prisonMap.Draw(Tilemap::LAYER_VENTS, 0.85f);
             worldObjects.Draw(Tilemap::LAYER_VENTS);
+            drawDroppedLayer(Tilemap::LAYER_VENTS);
 
             for (int i = 0; i < entityCount; ++i) {
                 if (entities[i].isActive && entities[i].currentLayer == Tilemap::LAYER_VENTS) {
@@ -268,6 +449,7 @@ void Game::DrawPlaying() {
             }
 
             worldObjects.Draw(activeLayer);
+            drawDroppedLayer(activeLayer);
 
             for (int i = 0; i < entityCount; ++i) {
                 if (entities[i].isActive && entities[i].currentLayer == activeLayer) {
@@ -284,19 +466,12 @@ void Game::DrawPlaying() {
     EndMode2D();
 
     int myIdx = network.GetLocalPlayerIndex();
-    const char* roleText = (network.GetMode() == NET_MODE_HOST)
-        ? TextFormat("HOST (Player 1) | Players: %d/4", network.GetConnectedCount())
-        : (myIdx >= 0 ? TextFormat("CLIENT (Player %d)", myIdx + 1) : "CLIENT (Connecting...)");
-
-    DrawText(TextFormat("Prison: %s | %s", prisonMap.GetPrisonName(), roleText), 20, 20, 18, GOLD);
-
-    const char* layerNames[Tilemap::LAYER_COUNT] = { "UNDERGROUND", "GROUND", "VENTS", "ROOF" };
-    DrawText(TextFormat("Layer [F2]: %s", layerNames[activeLayer]), 20, 46, 16, SKYBLUE);
 
     if (myIdx >= 0 && myIdx < entityCount && entities[myIdx].hasInventory) {
         const Entity& me = entities[myIdx];
         inventoryUI.Draw(
             me.inventory, itemDatabase, me.name,
+            me.playerNeeds.money, me.health.currentHealth, me.playerNeeds.heat, me.playerNeeds.fatigue,
             me.attributes.strength, me.attributes.speed, me.attributes.intellect,
             viewWidth, viewHeight
         );
@@ -304,29 +479,7 @@ void Game::DrawPlaying() {
 }
 
 void Game::DrawEntity(const Entity& currentEntity) const {
-    const Vector2& position = currentEntity.transform.position;
-    const Vector2& size = currentEntity.transform.size;
-
-    DrawRectangleV(position, size, currentEntity.color);
-
-    if (currentEntity.hasHealth) {
-        float healthPercent = (float)currentEntity.health.currentHealth / (float)currentEntity.health.maxHealth;
-        DrawRectangle((int)position.x, (int)position.y - 12, (int)size.x, 4, RED);
-        DrawRectangle((int)position.x, (int)position.y - 12, (int)(size.x * healthPercent), 4, GREEN);
-    }
-
-    if (currentEntity.hasPlayerNeeds) {
-        float fatiguePercent = (float)currentEntity.playerNeeds.fatigue / 100.0f;
-        DrawRectangle((int)position.x, (int)position.y - 6, (int)size.x, 3, DARKGRAY);
-        DrawRectangle((int)position.x, (int)position.y - 6, (int)(size.x * fatiguePercent), 3, SKYBLUE);
-    }
-
-    if (currentEntity.hasSocialStats) {
-        DrawText(TextFormat("%s [OP:%d]", currentEntity.name, currentEntity.social.opinion),
-                 (int)position.x - 10, (int)position.y - 25, 10, RAYWHITE);
-    } else {
-        DrawText(currentEntity.name, (int)position.x - 5, (int)position.y - 25, 10, RAYWHITE);
-    }
+    characterRenderer.DrawEntity(currentEntity);
 }
 
 void Game::Run() {

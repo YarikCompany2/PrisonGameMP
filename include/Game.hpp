@@ -7,6 +7,8 @@
 #include "ShadowMap.hpp"
 #include "ItemDatabase.hpp"
 #include "InventoryUI.hpp"
+#include "GameCamera.hpp"
+#include "CharacterRenderer.hpp"
 #include <cstdint>
 
 enum InputFlags {
@@ -67,9 +69,11 @@ private:
     int viewWidth;
     int viewHeight;
     RenderTexture2D virtualScreen;
-    Camera2D worldCamera;
 
     ShadowMap shadowMap;
     ItemDatabase itemDatabase;
     InventoryUI inventoryUI;
+
+    GameCamera gameCamera;
+    CharacterRenderer characterRenderer;
 };

@@ -11,13 +11,17 @@ enum ItemCategory {
 };
 
 struct ItemDefinition {
+    static const int MAX_FRAMES = 8;
+
     int id;
     char name[48];
     ItemCategory category;
     int damage;
     int defense;
-    int maxDurability; 
-    Rectangle sourceRect;
+    int maxDurability;
+    float animSpeed;
+    Rectangle frames[MAX_FRAMES];
+    int frameCount;
     bool hasCustomSprite;
 };
 

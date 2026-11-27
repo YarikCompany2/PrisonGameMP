@@ -53,6 +53,7 @@ bool Tilemap::LoadTileset(const char* texturePath) {
     isTextureLoaded = (tilesetTexture.id > 0);
 
     if (isTextureLoaded) {
+        SetTextureFilter(tilesetTexture, TEXTURE_FILTER_POINT);
         std::cout << "Текстуру тайлсету завантажено: " << texturePath
                   << " [" << tilesetTexture.width << "x" << tilesetTexture.height << "]" << std::endl;
         return true;
@@ -307,6 +308,7 @@ void Tilemap::Draw(int activeLayer, float alpha) const {
     if (activeLayer < 0 || activeLayer >= LAYER_COUNT) activeLayer = LAYER_GROUND;
     const int TILES_PER_COLUMN = 25;
     const int VOID_TILE_ID = 100;
+    const float uvInset = 0.05f;
 
     Color tint = Fade(WHITE, alpha);
 
@@ -328,10 +330,10 @@ void Tilemap::Draw(int activeLayer, float alpha) const {
             if (tileId == 0) {
                 if (activeLayer == LAYER_GROUND && isTextureLoaded) {
                     Rectangle grassSource = {
-                        (float)(1 * SOURCE_TILE_SIZE),
-                        (float)(24 * SOURCE_TILE_SIZE),
-                        (float)SOURCE_TILE_SIZE,
-                        (float)SOURCE_TILE_SIZE
+                        (float)(1 * SOURCE_TILE_SIZE) + uvInset,
+                        (float)(24 * SOURCE_TILE_SIZE) + uvInset,
+                        (float)SOURCE_TILE_SIZE - uvInset * 2.0f,
+                        (float)SOURCE_TILE_SIZE - uvInset * 2.0f
                     };
                     DrawTexturePro(tilesetTexture, grassSource, destinationRectangle, (Vector2){ 0, 0 }, 0.0f, tint);
                 }
@@ -341,10 +343,10 @@ void Tilemap::Draw(int activeLayer, float alpha) const {
                 if (atlasColumn >= 4) atlasColumn = 3;
 
                 Rectangle sourceRectangle = {
-                    (float)(atlasColumn * SOURCE_TILE_SIZE),
-                    (float)(atlasRow * SOURCE_TILE_SIZE),
-                    (float)SOURCE_TILE_SIZE,
-                    (float)SOURCE_TILE_SIZE
+                    (float)(atlasColumn * SOURCE_TILE_SIZE) + uvInset,
+                    (float)(atlasRow * SOURCE_TILE_SIZE) + uvInset,
+                    (float)SOURCE_TILE_SIZE - uvInset * 2.0f,
+                    (float)SOURCE_TILE_SIZE - uvInset * 2.0f
                 };
 
                 if (isTextureLoaded) {

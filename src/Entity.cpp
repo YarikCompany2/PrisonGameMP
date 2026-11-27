@@ -8,7 +8,7 @@ Entity::Entity() {
     controller = CONTROLLER_NONE;
 
     transform.position = (Vector2){ 0.0f, 0.0f };
-    transform.size = (Vector2){ 28.0f, 28.0f };
+    transform.size = (Vector2){ 28.0f, 18.0f };
     color = WHITE;
 
     currentLayer = Tilemap::LAYER_GROUND;
@@ -22,6 +22,8 @@ Entity::Entity() {
     hasSocialStats = false;
     hasJob = false;
     hasPlayerNeeds = false;
+    hasAppearance = false;
+    memset(&appearance, 0, sizeof(appearance));
 
     isActive = false;
 }
@@ -57,7 +59,7 @@ namespace EntityFactory {
         entity.controller = controllerType;
 
         entity.transform.position = startPosition;
-        entity.transform.size = (Vector2){ 28.0f, 28.0f };
+        entity.transform.size = (Vector2){ 28.0f, 18.0f };
         entity.color = playerColor;
 
         entity.currentLayer = Tilemap::LAYER_GROUND;
@@ -77,11 +79,7 @@ namespace EntityFactory {
         entity.equipment.currentWeapon = Weapon::CreateFists();
 
         entity.hasInventory = true;
-        entity.inventory.selectedSlot = 0;
-        // Тестові предмети для перевірки інвентарю, зброї (до 5 урону) та екіпірування
-        entity.inventory.slots[0] = (ItemSlot){ 1, 100 }; // Comb Shiv (Weapon: 2 / 5)
-        entity.inventory.slots[1] = (ItemSlot){ 2, 100 }; // Baton (Weapon: 4 / 5)
-        entity.inventory.slots[2] = (ItemSlot){ 4, 100 }; // File (Tool)
+        entity.inventory.selectedSlot = -1;
         entity.inventory.equippedOutfit = (ItemSlot){ 3, 100 }; // Prison Outfit
 
         entity.hasJob = true;
@@ -90,10 +88,19 @@ namespace EntityFactory {
         entity.job.quotaRequired = 5;
 
         entity.hasPlayerNeeds = true;
-        entity.playerNeeds.fatigue = 0;
+        entity.playerNeeds.money = 10;
+        entity.playerNeeds.fatigue = 14;
         entity.playerNeeds.heat = 0;
 
         entity.hasSocialStats = false;
+
+        entity.hasAppearance = true;
+        std::strncpy(entity.appearance.bodyId, "prisoner_0", sizeof(entity.appearance.bodyId) - 1);
+        std::strncpy(entity.appearance.outfitId, "outfit_inmate", sizeof(entity.appearance.outfitId) - 1);
+        entity.appearance.direction = CHAR_DIR_DOWN;
+        entity.appearance.animTimer = 0.0f;
+        entity.appearance.animFrame = 0;
+        entity.appearance.isMoving = false;
 
         entity.isActive = true;
         return entity;
@@ -108,7 +115,7 @@ namespace EntityFactory {
         entity.controller = CONTROLLER_AI;
 
         entity.transform.position = startPosition;
-        entity.transform.size = (Vector2){ 28.0f, 28.0f };
+        entity.transform.size = (Vector2){ 28.0f, 18.0f };
         entity.color = ORANGE;
 
         entity.currentLayer = Tilemap::LAYER_GROUND;
@@ -137,6 +144,14 @@ namespace EntityFactory {
 
         entity.hasPlayerNeeds = false;
 
+        entity.hasAppearance = true;
+        std::strncpy(entity.appearance.bodyId, "prisoner_0", sizeof(entity.appearance.bodyId) - 1);
+        std::strncpy(entity.appearance.outfitId, "outfit_inmate", sizeof(entity.appearance.outfitId) - 1);
+        entity.appearance.direction = CHAR_DIR_DOWN;
+        entity.appearance.animTimer = 0.0f;
+        entity.appearance.animFrame = 0;
+        entity.appearance.isMoving = false;
+
         entity.isActive = true;
         return entity;
     }
@@ -150,7 +165,7 @@ namespace EntityFactory {
         entity.controller = CONTROLLER_AI;
 
         entity.transform.position = startPosition;
-        entity.transform.size = (Vector2){ 28.0f, 28.0f };
+        entity.transform.size = (Vector2){ 28.0f, 18.0f };
         entity.color = DARKBLUE;
 
         entity.currentLayer = Tilemap::LAYER_GROUND;
@@ -188,7 +203,7 @@ namespace EntityFactory {
         entity.controller = CONTROLLER_NONE;
 
         entity.transform.position = startPosition;
-        entity.transform.size = (Vector2){ 28.0f, 28.0f };
+        entity.transform.size = (Vector2){ 22.0f, 18.0f };
         entity.color = PURPLE;
 
         entity.currentLayer = Tilemap::LAYER_GROUND;
