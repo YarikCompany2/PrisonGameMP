@@ -2,6 +2,10 @@
 #include "Entity.hpp"
 #include <cstdint>
 
+class Tilemap;
+class WorldObjects;
+class ItemDatabase;
+
 enum NetworkMode {
     NET_MODE_NONE = 0,
     NET_MODE_HOST,
@@ -13,7 +17,9 @@ enum PacketType : uint8_t {
     PACKET_INPUT         = 2,
     PACKET_WORLD_STATE   = 3,
     PACKET_ITEM_ACTION   = 4,
-    PACKET_DROPPED_ITEMS = 5
+    PACKET_DROPPED_ITEMS = 5,
+    PACKET_WORLD_USE     = 6,
+    PACKET_TILE_UPDATE   = 7
 };
 
 enum ItemActionType : uint8_t {
@@ -42,6 +48,26 @@ struct DroppedItemsPacket {
     uint8_t type;        // PACKET_DROPPED_ITEMS
     uint8_t count;
     DroppedItem items[64];
+};
+
+struct WorldUsePacket {
+    uint8_t type;        // PACKET_WORLD_USE
+    int16_t tileX;
+    int16_t tileY;
+    uint8_t layer;
+    int8_t slotIndex;
+};
+
+struct TileUpdatePacket {
+    uint8_t type;        // PACKET_TILE_UPDATE
+    uint8_t targetKind;  // 0 = Tilemap tile, 1 = WorldObject
+    int16_t tileX;
+    int16_t tileY;
+    uint8_t layer;
+    int16_t tileId;
+    int16_t hp;
+    uint8_t isSolid;
+    uint8_t isOpen;
 };
 
 struct WelcomePacket {
@@ -91,7 +117,8 @@ public:
     bool StartHost(Entity* entities, uint16_t port = DEFAULT_PORT);
     bool ConnectToHost(const char* ipAddress, uint16_t port = DEFAULT_PORT);
 
-    void Sync(Entity* entities, int entityCount, uint8_t localInputButtons, float deltaTime);
+    void Sync(Entity* entities, int entityCount, uint8_t localInputButtons, float deltaTime,
+              Tilemap* tilemap = nullptr, WorldObjects* worldObjects = nullptr, const ItemDatabase* itemDb = nullptr);
 
     // Скидання та підбір предметів на землі
     bool TryDropItem(Entity* entities, int entityCount, int playerIndex, int slotIndex, bool isTileBlocked);
@@ -99,6 +126,11 @@ public:
     int FindDroppedItemAtTile(int tileX, int tileY, int layer) const;
     const DroppedItem* GetDroppedItems() const { return droppedItems; }
     int GetDroppedItemCount() const { return MAX_DROPPED_ITEMS; }
+
+    // Використання вибраного інструмента по тайлу / об'єкту
+    bool TryUseToolAtTile(Entity* entities, int entityCount, int playerIndex,
+                          int tileX, int tileY, int layer, int slotIndex,
+                          Tilemap& tilemap, WorldObjects& worldObjects, const ItemDatabase& itemDb);
 
     NetworkMode GetMode() const { return mode; }
     bool IsConnected() const { return isConnected; }
@@ -109,16 +141,22 @@ public:
     static Vector2 GetPlayerSpawnPosition(int playerIndex);
 
 private:
-    void PollEvents(Entity* entities);
+    void PollEvents(Entity* entities, Tilemap* tilemap, WorldObjects* worldObjects, const ItemDatabase* itemDb);
     void SendInput(uint8_t buttons, uint8_t layer, bool noclip);
     void SendItemAction(uint8_t actionType, int16_t slotOrIndex);
+    void SendWorldUse(int tileX, int tileY, int layer, int slotIndex);
     void BroadcastWorldState(const Entity* entities, int entityCount);
     void BroadcastDroppedItems();
+    void BroadcastTileUpdate(const TileUpdatePacket& pkt);
     void ApplyWorldState(Entity* entities, int entityCount);
     void InterpolateEntities(Entity* entities, int entityCount, float deltaTime) const;
 
     bool ExecuteHostDrop(Entity* entities, int playerIndex, int slotIndex);
     bool ExecuteHostPickup(Entity* entities, int playerIndex, int droppedIndex);
+    bool ExecuteHostToolUse(Entity* entities, int playerIndex, int tileX, int tileY, int layer, int slotIndex,
+                            Tilemap& tilemap, WorldObjects& worldObjects, const ItemDatabase& itemDb);
+    bool ExecuteHostDrop(Entity* entities, int playerIndex, int slotIndex,
+        const Tilemap* tilemap, const WorldObjects* worldObjects);
 
     NetworkMode mode;
     bool isInitialized;

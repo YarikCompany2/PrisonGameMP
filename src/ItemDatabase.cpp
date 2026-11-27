@@ -62,6 +62,7 @@ bool ItemDatabase::Load(const char* texturePath, const char* configPath) {
                 items[currentId].category = ITEM_CAT_ITEM;
                 items[currentId].animSpeed = 0.22f;
                 items[currentId].frameCount = 0;
+                items[currentId].durabilityCost = 10;
                 std::snprintf(items[currentId].name, sizeof(items[currentId].name), "Item #%d", currentId);
             } else {
                 currentId = -1;
@@ -86,6 +87,27 @@ bool ItemDatabase::Load(const char* texturePath, const char* configPath) {
             else if (val == "Tool")   items[currentId].category = ITEM_CAT_TOOL;
             else if (val == "Key")    items[currentId].category = ITEM_CAT_KEY;
             else                      items[currentId].category = ITEM_CAT_ITEM;
+        } else if (key == "KeyColor") {
+            if (val == "Purple")      items[currentId].keyMask = KEY_MASK_PURPLE;
+            else if (val == "Orange") items[currentId].keyMask = KEY_MASK_ORANGE;
+            else if (val == "Red")    items[currentId].keyMask = KEY_MASK_RED;
+            else if (val == "Yellow") items[currentId].keyMask = KEY_MASK_YELLOW;
+            else if (val == "Green")  items[currentId].keyMask = KEY_MASK_GREEN;
+            else if (val == "White")  items[currentId].keyMask = KEY_MASK_WHITE;
+            else if (val == "All")    items[currentId].keyMask = KEY_MASK_ALL;
+        } else if (key == "ActionType") {
+            if (val == "ChipWall")      items[currentId].actionType = TOOL_ACTION_CHIP_WALL;
+            else if (val == "CutFence") items[currentId].actionType = TOOL_ACTION_CUT_FENCE;
+            else if (val == "DigFloor") items[currentId].actionType = TOOL_ACTION_DIG_FLOOR;
+            else if (val == "Unscrew")  items[currentId].actionType = TOOL_ACTION_UNSCREW;
+        } else if (key == "ToolPower") {
+            items[currentId].toolPower = std::atoi(val.c_str());
+        } else if (key == "DurabilityCost") {
+            items[currentId].durabilityCost = std::atoi(val.c_str());
+        } else if (key == "Contraband") {
+            items[currentId].isContraband = (std::atoi(val.c_str()) != 0);
+        } else if (key == "BlocksContraband") {
+            items[currentId].blocksContraband = (std::atoi(val.c_str()) != 0);
         } else if (key == "Damage") {
             int dmg = std::atoi(val.c_str());
             if (dmg < 1) dmg = 1;
@@ -125,6 +147,37 @@ const ItemDefinition* ItemDatabase::GetItem(int itemId) const {
     return &items[itemId];
 }
 
+uint8_t ItemDatabase::GetInventoryKeyMask(const InventoryComponent& inv) const {
+    uint8_t mask = KEY_MASK_NONE;
+    for (int i = 0; i < InventoryComponent::SLOT_COUNT; ++i) {
+        const ItemDefinition* def = GetItem(inv.slots[i].itemId);
+        if (def) {
+            mask |= def->keyMask;
+        }
+    }
+    return mask;
+}
+
+bool ItemDatabase::HasContraband(const InventoryComponent& inv) const {
+    bool hasIllegal = false;
+    bool hasBlocker = false;
+
+    for (int i = 0; i < InventoryComponent::SLOT_COUNT; ++i) {
+        const ItemDefinition* def = GetItem(inv.slots[i].itemId);
+        if (!def) continue;
+        if (def->blocksContraband) hasBlocker = true;
+        if (def->isContraband) hasIllegal = true;
+    }
+
+    if (!hasIllegal && inv.equippedWeapon.itemId > 0) {
+        const ItemDefinition* wDef = GetItem(inv.equippedWeapon.itemId);
+        if (wDef && wDef->isContraband) hasIllegal = true;
+    }
+
+    if (hasBlocker) return false;
+    return hasIllegal;
+}
+
 void ItemDatabase::DrawItemIcon(int itemId, Rectangle destRect, float alpha) const {
     const ItemDefinition* def = GetItem(itemId);
     if (!def) return;
@@ -136,7 +189,6 @@ void ItemDatabase::DrawItemIcon(int itemId, Rectangle destRect, float alpha) con
         }
         DrawTexturePro(atlasTexture, def->frames[frameIdx], destRect, (Vector2){ 0, 0 }, 0.0f, Fade(WHITE, alpha));
     } else {
-        // Кольорова заглушка, якщо текстури items.png ще немає
         Color badgeColor = SKYBLUE;
         if (def->category == ITEM_CAT_WEAPON)      badgeColor = RED;
         else if (def->category == ITEM_CAT_OUTFIT) badgeColor = ORANGE;

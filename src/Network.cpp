@@ -7,6 +7,10 @@
 
 #include <enet/enet.h>
 #include "Network.hpp"
+#include "Tilemap.hpp"
+#include "WorldObjects.hpp"
+#include "Entity.hpp"
+#include "ItemDatabase.hpp"
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -151,7 +155,8 @@ int NetworkManager::FindDroppedItemAtTile(int tileX, int tileY, int layer) const
     return -1;
 }
 
-bool NetworkManager::ExecuteHostDrop(Entity* entities, int playerIndex, int slotIndex) {
+bool NetworkManager::ExecuteHostDrop(Entity* entities, int playerIndex, int slotIndex,
+                                     const Tilemap* tilemap, const WorldObjects* worldObjects) {
     if (playerIndex < 0 || playerIndex >= MAX_NET_PLAYERS) return false;
     if (slotIndex < 0 || slotIndex >= InventoryComponent::SLOT_COUNT) return false;
 
@@ -166,6 +171,14 @@ bool NetworkManager::ExecuteHostDrop(Entity* entities, int playerIndex, int slot
     float centerY = player.transform.position.y + player.transform.size.y * 0.5f;
     int tileX = (int)floorf(centerX / 32.0f);
     int tileY = (int)floorf(centerY / 32.0f);
+
+    // Забороняємо викидати предмет на стіну, двері або будь-який об'єкт світу
+    if (tilemap != nullptr && tilemap->IsSolidAt(tileX, tileY, player.currentLayer)) {
+        return false;
+    }
+    if (worldObjects != nullptr && worldObjects->GetObjectAt(tileX, tileY, player.currentLayer) != nullptr) {
+        return false;
+    }
 
     // На одному тайлі може лежати тільки один предмет
     if (FindDroppedItemAtTile(tileX, tileY, player.currentLayer) != -1) {
@@ -246,9 +259,8 @@ bool NetworkManager::TryDropItem(Entity* entities, int entityCount, int playerIn
     if (playerIndex < 0 || playerIndex >= entityCount) return false;
 
     if (mode == NET_MODE_HOST) {
-        return ExecuteHostDrop(entities, playerIndex, slotIndex);
+        return ExecuteHostDrop(entities, playerIndex, slotIndex, nullptr, nullptr);
     } else if (mode == NET_MODE_CLIENT) {
-        // Попередня локальна перевірка, чи вільний тайл
         const Entity& player = entities[playerIndex];
         if (!player.hasInventory || slotIndex < 0 || slotIndex >= InventoryComponent::SLOT_COUNT) return false;
         if (player.inventory.slots[slotIndex].itemId <= 0) return false;
@@ -311,7 +323,142 @@ void NetworkManager::BroadcastDroppedItems() {
     enet_host_broadcast((ENetHost*)hostPtr, 1, packet);
 }
 
-void NetworkManager::PollEvents(Entity* entities) {
+void NetworkManager::BroadcastTileUpdate(const TileUpdatePacket& pkt) {
+    if (mode != NET_MODE_HOST || hostPtr == nullptr || connectedPlayersCount <= 1) return;
+
+    ENetPacket* packet = enet_packet_create(&pkt, sizeof(pkt), ENET_PACKET_FLAG_RELIABLE);
+    enet_host_broadcast((ENetHost*)hostPtr, 1, packet);
+}
+
+void NetworkManager::SendWorldUse(int tileX, int tileY, int layer, int slotIndex) {
+    if (mode != NET_MODE_CLIENT || !isConnected || localPlayerIndex < 0 || serverPeerPtr == nullptr) return;
+
+    WorldUsePacket pkt;
+    pkt.type = PACKET_WORLD_USE;
+    pkt.tileX = (int16_t)tileX;
+    pkt.tileY = (int16_t)tileY;
+    pkt.layer = (uint8_t)layer;
+    pkt.slotIndex = (int8_t)slotIndex;
+
+    ENetPacket* packet = enet_packet_create(&pkt, sizeof(pkt), ENET_PACKET_FLAG_RELIABLE);
+    enet_peer_send((ENetPeer*)serverPeerPtr, 1, packet);
+}
+
+bool NetworkManager::ExecuteHostToolUse(Entity* entities, int playerIndex, int tileX, int tileY, int layer, int slotIndex,
+                                        Tilemap& tilemap, WorldObjects& worldObjects, const ItemDatabase& itemDb) {
+    if (playerIndex < 0 || playerIndex >= MAX_NET_PLAYERS) return false;
+    if (slotIndex < 0 || slotIndex >= InventoryComponent::SLOT_COUNT) return false;
+
+    Entity& player = entities[playerIndex];
+    if (!player.isActive || !player.hasInventory || player.currentLayer != layer) return false;
+
+    ItemSlot& slot = player.inventory.slots[slotIndex];
+    const ItemDefinition* tool = itemDb.GetItem(slot.itemId);
+    if (!tool || tool->actionType == TOOL_ACTION_NONE || tool->toolPower <= 0) return false;
+
+    // Перевіряємо дистанцію від центру гравця до цільового тайла (не далі ніж ~1.8 тайла = 58px)
+    float pCenterX = player.transform.position.x + player.transform.size.x * 0.5f;
+    float pCenterY = player.transform.position.y + player.transform.size.y * 0.5f;
+    float tCenterX = tileX * 32.0f + 16.0f;
+    float tCenterY = tileY * 32.0f + 16.0f;
+    float dx = tCenterX - pCenterX;
+    float dy = tCenterY - pCenterY;
+    if (dx * dx + dy * dy > 58.0f * 58.0f) return false;
+
+    bool actionSucceeded = false;
+
+    // 1. Спочатку перевіряємо інтерактивний об'єкт на тайлі (наприклад, решітка вентиляції 50/51)
+    MapObject* obj = worldObjects.GetObjectAt(tileX, tileY, layer);
+    if (obj != nullptr && !obj->isOpen) {
+        bool validObjAction =
+            (tool->actionType == TOOL_ACTION_UNSCREW && worldObjects.IsUnscrewableType(obj->typeId)) ||
+            (tool->actionType == TOOL_ACTION_CUT_FENCE && worldObjects.IsCuttableType(obj->typeId));
+
+        if (validObjAction) {
+            obj->integrity -= tool->toolPower;
+            if (obj->integrity <= 0) {
+                obj->integrity = 0;
+                obj->isOpen = true;
+                obj->isSolid = false;
+                obj->currentFrame = 1;
+            }
+            actionSucceeded = true;
+
+            TileUpdatePacket pkt = {
+                PACKET_TILE_UPDATE, 1,
+                (int16_t)tileX, (int16_t)tileY, (uint8_t)layer,
+                (int16_t)obj->typeId, (int16_t)obj->integrity,
+                (uint8_t)(obj->isSolid ? 1 : 0), (uint8_t)(obj->isOpen ? 1 : 0)
+            };
+            BroadcastTileUpdate(pkt);
+        }
+    }
+
+    // 2. Якщо об'єкта не було — перевіряємо руйнівний тайл карти (стіна Chippable або решітка Cuttable)
+    if (!actionSucceeded) {
+        bool validTileAction =
+            (tool->actionType == TOOL_ACTION_CHIP_WALL && tilemap.IsChippableAt(tileX, tileY, layer)) ||
+            (tool->actionType == TOOL_ACTION_CUT_FENCE && tilemap.IsCuttableAt(tileX, tileY, layer));
+
+        if (validTileAction) {
+            // Замінюємо пробиту стіну/решітку на базовий тайл проходу (1)
+            int brokenTileId = 1;
+            if (tilemap.DamageTile(tileX, tileY, layer, tool->toolPower, brokenTileId)) {
+                actionSucceeded = true;
+
+                TileUpdatePacket pkt = {
+                    PACKET_TILE_UPDATE, 0,
+                    (int16_t)tileX, (int16_t)tileY, (uint8_t)layer,
+                    (int16_t)tilemap.GetTileIdAt(tileX, tileY, layer),
+                    (int16_t)tilemap.GetTileHpAt(tileX, tileY, layer),
+                    (uint8_t)(tilemap.IsSolidAt(tileX, tileY, layer) ? 1 : 0),
+                    0
+                };
+                BroadcastTileUpdate(pkt);
+            }
+        }
+    }
+
+    // 3. Зношуємо інструмент при успішному ударі
+    if (actionSucceeded) {
+        if (slot.durability <= 0 && tool->maxDurability > 0) {
+            slot.durability = tool->maxDurability;
+        }
+        int cost = (tool->durabilityCost > 0) ? tool->durabilityCost : 10;
+        slot.durability -= cost;
+        if (slot.durability <= 0) {
+            slot.itemId = 0;
+            slot.durability = 0;
+            if (player.inventory.selectedSlot == slotIndex) {
+                player.inventory.selectedSlot = -1;
+            }
+        }
+    }
+
+    return actionSucceeded;
+}
+
+bool NetworkManager::TryUseToolAtTile(Entity* entities, int entityCount, int playerIndex,
+                                      int tileX, int tileY, int layer, int slotIndex,
+                                      Tilemap& tilemap, WorldObjects& worldObjects, const ItemDatabase& itemDb) {
+    if (playerIndex < 0 || playerIndex >= entityCount) return false;
+    if (slotIndex < 0 || slotIndex >= InventoryComponent::SLOT_COUNT) return false;
+
+    const Entity& player = entities[playerIndex];
+    if (!player.hasInventory) return false;
+    const ItemDefinition* tool = itemDb.GetItem(player.inventory.slots[slotIndex].itemId);
+    if (!tool || tool->actionType == TOOL_ACTION_NONE) return false;
+
+    if (mode == NET_MODE_HOST) {
+        return ExecuteHostToolUse(entities, playerIndex, tileX, tileY, layer, slotIndex, tilemap, worldObjects, itemDb);
+    } else if (mode == NET_MODE_CLIENT) {
+        SendWorldUse(tileX, tileY, layer, slotIndex);
+        return true;
+    }
+    return false;
+}
+
+void NetworkManager::PollEvents(Entity* entities, Tilemap* tilemap, WorldObjects* worldObjects, const ItemDatabase* itemDb) {
     if (hostPtr == nullptr) return;
 
     ENetHost* host = (ENetHost*)hostPtr;
@@ -351,7 +498,6 @@ void NetworkManager::PollEvents(Entity* entities) {
                     ENetPacket* packet = enet_packet_create(&welcomePkt, sizeof(welcomePkt), ENET_PACKET_FLAG_RELIABLE);
                     enet_peer_send(event.peer, 1, packet);
 
-                    // Надсилаємо новому гравцю поточний стан предметів на землі
                     droppedItemsDirty = true;
 
                     std::cout << "[NET] Гравець підключився у слот " << assignedSlot
@@ -380,9 +526,16 @@ void NetworkManager::PollEvents(Entity* entities) {
                             else if (packetType == PACKET_ITEM_ACTION && event.packet->dataLength == sizeof(ItemActionPacket)) {
                                 ItemActionPacket* pkt = (ItemActionPacket*)event.packet->data;
                                 if (pkt->actionType == ITEM_ACTION_DROP) {
-                                    ExecuteHostDrop(entities, slot, pkt->slotOrIndex);
+                                    ExecuteHostDrop(entities, slot, pkt->slotOrIndex, tilemap, worldObjects);
                                 } else if (pkt->actionType == ITEM_ACTION_PICKUP) {
                                     ExecuteHostPickup(entities, slot, pkt->slotOrIndex);
+                                }
+                            }
+                            else if (packetType == PACKET_WORLD_USE && event.packet->dataLength == sizeof(WorldUsePacket)) {
+                                WorldUsePacket* pkt = (WorldUsePacket*)event.packet->data;
+                                if (tilemap != nullptr && worldObjects != nullptr && itemDb != nullptr) {
+                                    ExecuteHostToolUse(entities, slot, pkt->tileX, pkt->tileY, pkt->layer, pkt->slotIndex,
+                                                       *tilemap, *worldObjects, *itemDb);
                                 }
                             }
                         }
@@ -405,6 +558,20 @@ void NetworkManager::PollEvents(Entity* entities) {
                             DroppedItemsPacket* pkt = (DroppedItemsPacket*)event.packet->data;
                             int copyCount = (pkt->count < MAX_DROPPED_ITEMS) ? pkt->count : MAX_DROPPED_ITEMS;
                             memcpy(droppedItems, pkt->items, sizeof(DroppedItem) * copyCount);
+                        }
+                        else if (packetType == PACKET_TILE_UPDATE && event.packet->dataLength == sizeof(TileUpdatePacket)) {
+                            TileUpdatePacket* pkt = (TileUpdatePacket*)event.packet->data;
+                            if (pkt->targetKind == 0 && tilemap != nullptr) {
+                                tilemap->SetTileState(pkt->tileX, pkt->tileY, pkt->layer, pkt->tileId, pkt->hp, pkt->isSolid != 0);
+                            } else if (pkt->targetKind == 1 && worldObjects != nullptr) {
+                                MapObject* obj = worldObjects->GetObjectAt(pkt->tileX, pkt->tileY, pkt->layer);
+                                if (obj != nullptr) {
+                                    obj->integrity = pkt->hp;
+                                    obj->isSolid = (pkt->isSolid != 0);
+                                    obj->isOpen = (pkt->isOpen != 0);
+                                    obj->currentFrame = obj->isOpen ? 1 : 0;
+                                }
+                            }
                         }
                     }
                 }
@@ -535,8 +702,9 @@ void NetworkManager::InterpolateEntities(Entity* entities, int entityCount, floa
     }
 }
 
-void NetworkManager::Sync(Entity* entities, int entityCount, uint8_t localInputButtons, float deltaTime) {
-    PollEvents(entities);
+void NetworkManager::Sync(Entity* entities, int entityCount, uint8_t localInputButtons, float deltaTime,
+                          Tilemap* tilemap, WorldObjects* worldObjects, const ItemDatabase* itemDb) {
+    PollEvents(entities, tilemap, worldObjects, itemDb);
 
     if (mode == NET_MODE_HOST) {
         if (droppedItemsDirty) {

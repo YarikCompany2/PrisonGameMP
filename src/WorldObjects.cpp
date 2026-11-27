@@ -1,5 +1,6 @@
 #include "WorldObjects.hpp"
-#include "Tilemap.hpp"
+#include "Entity.hpp"
+#include "ItemDatabase.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -288,14 +289,78 @@ void WorldObjects::ResolveOrientations(const Tilemap& map) {
     }
 }
 
-void WorldObjects::Update(float deltaTime) {
-    const float DEFAULT_ANIM_DURATION = 0.15f;
+uint8_t WorldObjects::GetRequiredDoorKeyMask(int typeId) const {
+    if (typeId == 24) return KEY_MASK_YELLOW;
+    if (typeId == 25) return KEY_MASK_PURPLE;
+    if (typeId == 26) return KEY_MASK_ORANGE;
+    if (typeId == 30) return KEY_MASK_RED;
+    if (typeId == 75) return KEY_MASK_WHITE;
+    if (IsGreenDoor(typeId)) return KEY_MASK_GREEN;
+    return KEY_MASK_NONE;
+}
+
+void WorldObjects::Update(float deltaTime, const Entity* entities, int entityCount, const ItemDatabase* itemDb) {
+    const float scale = (float)SCREEN_TILE_SIZE / (float)SOURCE_TILE_SIZE;
 
     for (int i = 0; i < objectCount; ++i) {
         MapObject& obj = objects[i];
         if (obj.typeId < 0 || obj.typeId >= 256) continue;
 
-        if (IsDoorType(obj.typeId) || IsUnscrewableType(obj.typeId) || IsCuttableType(obj.typeId)) {
+        if (IsDoorType(obj.typeId)) {
+            bool someonePassingThrough = false;
+
+            if (entities != nullptr && entityCount > 0) {
+                uint8_t requiredKey = GetRequiredDoorKeyMask(obj.typeId);
+
+                float colW = (float)SCREEN_TILE_SIZE;
+                float colH = (float)SCREEN_TILE_SIZE;
+                int spriteTypeId = IsGreenDoor(obj.typeId) ? GREEN_DOOR_BASE_ID : obj.typeId;
+                if (spriteTypeId >= 0 && spriteTypeId < 256 && !anchorBottom[spriteTypeId]) {
+                    int dir = (spriteSets[spriteTypeId].dirs[obj.dir].frameCount > 0) ? obj.dir : OBJ_DIR_DOWN;
+                    const ObjectAnimClip& clip = spriteSets[spriteTypeId].dirs[dir];
+                    if (clip.frameCount > 0) {
+                        if (clip.frames[0].width > 0.0f)  colW = clip.frames[0].width * scale;
+                        if (clip.frames[0].height > 0.0f) colH = clip.frames[0].height * scale;
+                    }
+                }
+
+                Rectangle doorZone = {
+                    (float)(obj.tileX * SCREEN_TILE_SIZE) - 2.0f,
+                    (float)(obj.tileY * SCREEN_TILE_SIZE) - 2.0f,
+                    colW + 4.0f,
+                    colH + 4.0f
+                };
+
+                for (int e = 0; e < entityCount; ++e) {
+                    const Entity& ent = entities[e];
+                    if (!ent.isActive || ent.currentLayer != obj.layer) continue;
+
+                    Rectangle entBox = {
+                        ent.transform.position.x,
+                        ent.transform.position.y,
+                        ent.transform.size.x,
+                        ent.transform.size.y
+                    };
+
+                    if (!CheckCollisionRecs(entBox, doorZone)) continue;
+
+                    bool hasAccess = (ent.controller == CONTROLLER_AI) || (requiredKey == KEY_MASK_NONE);
+                    if (!hasAccess && ent.hasInventory && itemDb != nullptr) {
+                        hasAccess = ((itemDb->GetInventoryKeyMask(ent.inventory) & requiredKey) != 0);
+                    }
+
+                    if (hasAccess) {
+                        someonePassingThrough = true;
+                        break;
+                    }
+                }
+            }
+
+            obj.isOpen = someonePassingThrough;
+            obj.currentFrame = obj.isOpen ? 1 : 0;
+            obj.isSolid = true;
+        }
+        else if (IsUnscrewableType(obj.typeId) || IsCuttableType(obj.typeId)) {
             obj.currentFrame = obj.isOpen ? 1 : 0;
             if (IsDefaultSolidType(obj.typeId)) {
                 obj.isSolid = !obj.isOpen;
@@ -435,7 +500,7 @@ void WorldObjects::DrawDebug(int activeLayer) const {
     }
 }
 
-bool WorldObjects::CheckCollisionAABB(Rectangle box, int layer) const {
+bool WorldObjects::CheckCollisionAABB(Rectangle box, int layer, uint8_t keyMask, bool isAI) const {
     if (layer < 0 || layer >= Tilemap::LAYER_COUNT) layer = Tilemap::LAYER_GROUND;
 
     const float scale = (float)SCREEN_TILE_SIZE / (float)SOURCE_TILE_SIZE;
@@ -443,6 +508,13 @@ bool WorldObjects::CheckCollisionAABB(Rectangle box, int layer) const {
     for (int i = 0; i < objectCount; ++i) {
         const MapObject& obj = objects[i];
         if (obj.layer != layer || !obj.isSolid) continue;
+
+        if (IsDoorType(obj.typeId)) {
+            uint8_t requiredKey = GetRequiredDoorKeyMask(obj.typeId);
+            if (isAI || requiredKey == KEY_MASK_NONE || (keyMask & requiredKey) != 0) {
+                continue;
+            }
+        }
 
         float colW = (float)SCREEN_TILE_SIZE;
         float colH = (float)SCREEN_TILE_SIZE;

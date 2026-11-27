@@ -109,11 +109,14 @@ void Game::SimulateEntityMovement(Entity& entity, uint8_t inputButtons, float de
         movementSpeed += entity.attributes.speed * 2.5f;
     }
 
+    uint8_t entityKeyMask = entity.hasInventory ? itemDatabase.GetInventoryKeyMask(entity.inventory) : KEY_MASK_NONE;
+    bool entityIsAI = (entity.controller == CONTROLLER_AI);
+
     auto isBlocked = [&](float testX, float testY) -> bool {
         if (entity.isNoclip) return false;
         Rectangle box = { testX, testY, entity.transform.size.x, entity.transform.size.y };
         return prisonMap.CheckCollisionAABB(box, entity.currentLayer) ||
-               worldObjects.CheckCollisionAABB(box, entity.currentLayer);
+               worldObjects.CheckCollisionAABB(box, entity.currentLayer, entityKeyMask, entityIsAI);
     };
 
     float totalStep = movementSpeed * deltaTime;
@@ -155,8 +158,6 @@ void Game::SimulateEntityMovement(Entity& entity, uint8_t inputButtons, float de
             }
         }
 
-        // Corner Correction спрацьовує ТІЛЬКИ якщо ми ще не рухалися по перпендикулярній осі (!movedX / !movedY),
-        // щоб ніколи не подвоювати крок і не створювати ривків вздовж стін.
         if (rawY != 0.0f && !canMoveY && !movedX) {
             float probeY = entity.transform.position.y + rawY * step;
             for (float offset = 1.0f; offset <= maxCornerSnap; offset += 1.0f) {
@@ -235,136 +236,141 @@ void Game::UpdateEnterIP() {
 }
 
 void Game::UpdatePlaying(float deltaTime) {
-    int myIdx = network.GetLocalPlayerIndex();
-
-    if (IsKeyPressed(KEY_F1)) {
-        showDebugObjects = !showDebugObjects;
-        if (myIdx >= 0 && myIdx < entityCount) {
-            entities[myIdx].isNoclip = showDebugObjects;
-        }
+    int localPlayerIdx = network.GetLocalPlayerIndex();
+    if (localPlayerIdx < 0 && network.GetMode() == NET_MODE_NONE) {
+        localPlayerIdx = 0;
     }
 
-    if (IsKeyPressed(KEY_F2)) {
-        activeLayer = (activeLayer + 1) % Tilemap::LAYER_COUNT;
-        if (myIdx >= 0 && myIdx < entityCount) {
-            entities[myIdx].currentLayer = activeLayer;
+    // 1. Зчитуємо локальний ввід та сервісні клавіші (F1 — дебаг, F2 — шари, F5 — ключі, V — noclip)
+    uint8_t localInputButtons = 0;
+    if (localPlayerIdx >= 0 && localPlayerIdx < entityCount) {
+        Entity& me = entities[localPlayerIdx];
+
+        if (inventoryUI.GetActiveTab() == HUD_TAB_NONE) {
+            localInputButtons = ReadLocalInput();
         }
-    }
 
-    if (IsKeyPressed(KEY_F5)) {
-        if (myIdx >= 0 && myIdx < entityCount && entities[myIdx].hasInventory) {
-            InventoryComponent& inv = entities[myIdx].inventory;
-            for (int keyId = 1; keyId <= 5; ++keyId) {
-                bool alreadyHas = false;
-                for (int s = 0; s < InventoryComponent::SLOT_COUNT; ++s) {
-                    if (inv.slots[s].itemId == keyId) {
-                        alreadyHas = true;
-                        break;
-                    }
-                }
-                if (alreadyHas) continue;
+        if (IsKeyPressed(KEY_F1)) {
+            me.isNoclip = !me.isNoclip;
+            showDebugObjects = me.isNoclip;
+        }
 
-                for (int s = 0; s < InventoryComponent::SLOT_COUNT; ++s) {
-                    if (inv.slots[s].itemId == 0) {
-                        const ItemDefinition* def = itemDatabase.GetItem(keyId);
-                        inv.slots[s].itemId = keyId;
-                        inv.slots[s].durability = (def && def->maxDurability > 0) ? def->maxDurability : 100;
-                        break;
-                    }
-                }
+        if (IsKeyPressed(KEY_F2)) {
+            activeLayer = (activeLayer + 1) % Tilemap::LAYER_COUNT;
+            me.currentLayer = activeLayer;
+            shadowMap.Rebuild(prisonMap, worldObjects, activeLayer);
+        }
+
+        if (IsKeyPressed(KEY_F5) && me.hasInventory) {
+            for (int k = 0; k < 5 && k < InventoryComponent::SLOT_COUNT; ++k) {
+                me.inventory.slots[k] = (ItemSlot){ k + 1, 100 };
             }
         }
+
+        if (IsKeyPressed(KEY_V)) {
+            me.isNoclip = !me.isNoclip;
+        }
     }
 
-    worldObjects.Update(deltaTime);
-
-    uint8_t localButtons = ReadLocalInput();
-
+    // Запам'ятовуємо позиції до симуляції/мережі для точного розрахунку напрямку й швидкості анімації
     Vector2 prevPositions[MAX_ENTITIES];
     for (int i = 0; i < entityCount; ++i) {
         prevPositions[i] = entities[i].transform.position;
     }
 
-    if (network.GetMode() == NET_MODE_HOST) {
-        if (entities[0].isActive) {
-            SimulateEntityMovement(entities[0], localButtons, deltaTime);
-        }
-        for (int i = 1; i < NetworkManager::MAX_NET_PLAYERS; ++i) {
-            if (entities[i].isActive) {
-                SimulateEntityMovement(entities[i], network.GetPlayerInput(i), deltaTime);
-            }
-        }
-    } else if (network.GetMode() == NET_MODE_CLIENT) {
-        if (myIdx >= 0 && myIdx < entityCount && entities[myIdx].isActive) {
-            SimulateEntityMovement(entities[myIdx], localButtons, deltaTime);
-        }
-    }
+    // 2. Синхронізація мережі (ENet) + передача карти/об'єктів/бази предметів
+    network.Sync(entities, entityCount, localInputButtons, deltaTime, &prisonMap, &worldObjects, &itemDatabase);
 
-    network.Sync(entities, entityCount, localButtons, deltaTime);
+    // 3. Оновлення об'єктів світу (включаючи автоматичне відкривання дверей за ключами в інвентарі)
+    worldObjects.Update(deltaTime, entities, entityCount, &itemDatabase);
 
+    // 4. Оновлення руху, колізій та анімації всіх активних сутностей
     for (int i = 0; i < entityCount; ++i) {
-        if (entities[i].isActive) {
-            Vector2 moveDelta = {
-                entities[i].transform.position.x - prevPositions[i].x,
-                entities[i].transform.position.y - prevPositions[i].y
-            };
-            characterRenderer.UpdateEntityAnimation(entities[i], moveDelta, deltaTime);
+        Entity& ent = entities[i];
+        if (!ent.isActive) continue;
+
+        uint8_t buttons = 0;
+        if (ent.controller == CONTROLLER_LOCAL_PLAYER) {
+            buttons = localInputButtons;
+        } else if (ent.controller == CONTROLLER_NETWORK_PLAYER) {
+            buttons = (network.GetMode() == NET_MODE_HOST) ? network.GetPlayerInput(i) : 0;
+        }
+
+        if (network.GetMode() != NET_MODE_CLIENT || i == localPlayerIdx) {
+            SimulateEntityMovement(ent, buttons, deltaTime);
+        }
+
+        Vector2 moveDelta = {
+            ent.transform.position.x - prevPositions[i].x,
+            ent.transform.position.y - prevPositions[i].y
+        };
+        characterRenderer.UpdateEntityAnimation(ent, moveDelta, deltaTime);
+    }
+
+    // 5. Оновлення HUD інвентаря + скидання предмета по ПКМ на слоту
+    int dropSlot = -1;
+    if (localPlayerIdx >= 0 && localPlayerIdx < entityCount && entities[localPlayerIdx].hasInventory) {
+        Entity& me = entities[localPlayerIdx];
+        bool dropRequested = inventoryUI.Update(me.inventory, itemDatabase, viewWidth, viewHeight, deltaTime, &dropSlot);
+
+        if (dropRequested && dropSlot >= 0) {
+            float centerX = me.transform.position.x + me.transform.size.x * 0.5f;
+            float centerY = me.transform.position.y + me.transform.size.y * 0.5f;
+            int tileX = (int)floorf(centerX / (float)Tilemap::SCREEN_TILE_SIZE);
+            int tileY = (int)floorf(centerY / (float)Tilemap::SCREEN_TILE_SIZE);
+
+            bool isBlocked = prisonMap.IsSolidAt(tileX, tileY, me.currentLayer) ||
+                             (worldObjects.GetObjectAt(tileX, tileY, me.currentLayer) != nullptr);
+
+            network.TryDropItem(entities, entityCount, localPlayerIdx, dropSlot, isBlocked);
         }
     }
 
-    myIdx = network.GetLocalPlayerIndex();
-    if (myIdx >= 0 && myIdx < entityCount) {
-        entities[myIdx].currentLayer = activeLayer;
-        entities[myIdx].isNoclip = showDebugObjects;
+    // 6. Взаємодія мишею в ігровому полі (зліва від панелі HUD)
+    if (localPlayerIdx >= 0 && localPlayerIdx < entityCount && inventoryUI.GetActiveTab() == HUD_TAB_NONE) {
+        Entity& me = entities[localPlayerIdx];
+        Vector2 rawMouse = GetMousePosition();
+        float scaleX = (GetScreenWidth() > 0) ? ((float)viewWidth / (float)GetScreenWidth()) : 1.0f;
+        float scaleY = (GetScreenHeight() > 0) ? ((float)viewHeight / (float)GetScreenHeight()) : 1.0f;
+        Vector2 virtualMouse = { rawMouse.x * scaleX, rawMouse.y * scaleY };
+        float worldAreaMaxX = (float)viewWidth * (296.0f / 320.0f);
 
-        float sidebarHalfW = ((float)viewHeight / 242.0f) * 11.0f;
-        Vector2 playerCenter = {
-            entities[myIdx].transform.position.x + entities[myIdx].transform.size.x * 0.5f,
-            entities[myIdx].transform.position.y + entities[myIdx].transform.size.y * 0.5f
-        };
-        gameCamera.Update(
-            playerCenter,
-            sidebarHalfW,
-            (float)(prisonMap.GetWidth() * Tilemap::SCREEN_TILE_SIZE),
-            (float)(prisonMap.GetHeight() * Tilemap::SCREEN_TILE_SIZE),
-            deltaTime
-        );
+        if (virtualMouse.x < worldAreaMaxX) {
+            Vector2 worldMouse = gameCamera.ScreenToWorld(virtualMouse);
+            int targetTileX = (int)floorf(worldMouse.x / (float)Tilemap::SCREEN_TILE_SIZE);
+            int targetTileY = (int)floorf(worldMouse.y / (float)Tilemap::SCREEN_TILE_SIZE);
 
-        int dropSlot = -1;
-        bool droppedFromUI = false;
-        if (entities[myIdx].hasInventory) {
-            droppedFromUI = inventoryUI.Update(entities[myIdx].inventory, itemDatabase, viewWidth, viewHeight, deltaTime, &dropSlot);
-        }
+            // ЛКМ вибраним інструментом: довбання стін, різання решіток, відкручування вентиляції
+            if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && me.hasInventory && me.inventory.selectedSlot >= 0) {
+                network.TryUseToolAtTile(
+                    entities, entityCount, localPlayerIdx,
+                    targetTileX, targetTileY, me.currentLayer, me.inventory.selectedSlot,
+                    prisonMap, worldObjects, itemDatabase
+                );
+            }
 
-        // 1. Скидання предмета на поточний тайл при ПКМ по слоту інвентаря
-        if (droppedFromUI && dropSlot >= 0) {
-            int tileX = (int)floorf(playerCenter.x / (float)Tilemap::SCREEN_TILE_SIZE);
-            int tileY = (int)floorf(playerCenter.y / (float)Tilemap::SCREEN_TILE_SIZE);
-            Rectangle tileBox = {
-                tileX * (float)Tilemap::SCREEN_TILE_SIZE + 4.0f,
-                tileY * (float)Tilemap::SCREEN_TILE_SIZE + 4.0f,
-                (float)Tilemap::SCREEN_TILE_SIZE - 8.0f,
-                (float)Tilemap::SCREEN_TILE_SIZE - 8.0f
-            };
-            bool blocked = prisonMap.CheckCollisionAABB(tileBox, entities[myIdx].currentLayer);
-            network.TryDropItem(entities, entityCount, myIdx, dropSlot, blocked);
-        }
-        // 2. Підбір лежачого предмета з землі при ПКМ у ігровому світі
-        else if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) && !inventoryUI.IsModalOpen()) {
-            Vector2 rawMouse = GetMousePosition();
-            float scaleX = (GetScreenWidth() > 0) ? ((float)viewWidth / (float)GetScreenWidth()) : 1.0f;
-            float scaleY = (GetScreenHeight() > 0) ? ((float)viewHeight / (float)GetScreenHeight()) : 1.0f;
-            Vector2 virtualMouse = { rawMouse.x * scaleX, rawMouse.y * scaleY };
-
-            Vector2 worldMouse = GetScreenToWorld2D(virtualMouse, gameCamera.GetRaw());
-            int hoverTileX = (int)floorf(worldMouse.x / (float)Tilemap::SCREEN_TILE_SIZE);
-            int hoverTileY = (int)floorf(worldMouse.y / (float)Tilemap::SCREEN_TILE_SIZE);
-
-            int droppedIdx = network.FindDroppedItemAtTile(hoverTileX, hoverTileY, entities[myIdx].currentLayer);
-            if (droppedIdx != -1) {
-                network.TryPickupItem(entities, entityCount, myIdx, droppedIdx);
+            // ПКМ по предмету на землі: підбір у вільний слот інвентаря
+            if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON)) {
+                int droppedIdx = network.FindDroppedItemAtTile(targetTileX, targetTileY, me.currentLayer);
+                if (droppedIdx != -1) {
+                    network.TryPickupItem(entities, entityCount, localPlayerIdx, droppedIdx);
+                }
             }
         }
+    }
+
+    // 7. Оновлення камери за локальним гравцем
+    if (localPlayerIdx >= 0 && localPlayerIdx < entityCount) {
+        const Entity& me = entities[localPlayerIdx];
+        Vector2 playerCenter = {
+            me.transform.position.x + me.transform.size.x * 0.5f,
+            me.transform.position.y + me.transform.size.y * 0.5f
+        };
+        float sidebarHalfWidth = ((float)viewHeight / 240.0f) * 11.0f;
+        float mapPixelW = (float)(prisonMap.GetWidth() * Tilemap::SCREEN_TILE_SIZE);
+        float mapPixelH = (float)(prisonMap.GetHeight() * Tilemap::SCREEN_TILE_SIZE);
+
+        gameCamera.Update(playerCenter, sidebarHalfWidth, mapPixelW, mapPixelH, deltaTime);
     }
 }
 

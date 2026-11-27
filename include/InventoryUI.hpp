@@ -34,6 +34,7 @@ public:
               int screenWidth, int screenHeight) const;
 
     bool IsModalOpen() const { return activeTab != HUD_TAB_NONE; }
+    HudTabType GetActiveTab() const { return activeTab; }
 
 private:
     Texture2D uiTexture;

@@ -2,8 +2,11 @@
 #define WORLD_OBJECTS_HPP
 
 #include <raylib.h>
+#include <cstdint>
 
 class Tilemap;
+class ItemDatabase;
+struct Entity;
 
 enum ObjectDirection : int {
     OBJ_DIR_DOWN  = 0,
@@ -58,14 +61,15 @@ public:
     bool AddObject(int tileX, int tileY, int typeId, int layer);
     void ResolveOrientations(const Tilemap& map);
 
-    void Update(float deltaTime);
+    void Update(float deltaTime, const Entity* entities = nullptr, int entityCount = 0, const ItemDatabase* itemDb = nullptr);
     void Draw(int activeLayer) const;
     void DrawDebug(int activeLayer) const;
 
-    bool CheckCollisionAABB(Rectangle box, int layer) const;
+    bool CheckCollisionAABB(Rectangle box, int layer, uint8_t keyMask = 0, bool isAI = false) const;
     MapObject* GetObjectAt(int tileX, int tileY, int layer);
     const MapObject* GetObjectAt(int tileX, int tileY, int layer) const;
 
+    uint8_t GetRequiredDoorKeyMask(int typeId) const;
     bool IsDoorType(int typeId) const;
     bool IsDefaultSolidType(int typeId) const;
     bool IsClimbableType(int typeId) const;

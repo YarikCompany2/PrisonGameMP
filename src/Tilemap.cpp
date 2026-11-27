@@ -167,6 +167,7 @@ void Tilemap::RebuildSolidGrid() {
     for (int layer = 0; layer < LAYER_COUNT; ++layer) {
         for (int row = 0; row < MAX_MAP_HEIGHT; ++row) {
             for (int col = 0; col < MAX_MAP_WIDTH; ++col) {
+                tileHp[layer][row][col] = 100;
                 int tileId = tiles[layer][row][col];
                 if (tileId == 0) {
                     solidGrid[layer][row][col] = (layer != LAYER_GROUND);
@@ -352,6 +353,27 @@ void Tilemap::Draw(int activeLayer, float alpha) const {
                 if (isTextureLoaded) {
                     DrawTexturePro(tilesetTexture, sourceRectangle, destinationRectangle, (Vector2){ 0, 0 }, 0.0f, tint);
                 }
+
+                // Візуалізація пошкодження стіни / решітки, якщо міцність зменшена
+                int hp = tileHp[activeLayer][row][column];
+                if (hp > 0 && hp < 100) {
+                    float dmgRatio = 1.0f - (float)hp / 100.0f;
+                    DrawRectangleRec(destinationRectangle, Fade(BLACK, 0.25f * dmgRatio * alpha));
+
+                    int px = column * SCREEN_TILE_SIZE;
+                    int py = row * SCREEN_TILE_SIZE;
+                    DrawLine(px + 6, py + 6, px + 14, py + 15, Fade(BLACK, 0.75f * alpha));
+                    if (dmgRatio > 0.35f) {
+                        DrawLine(px + 14, py + 15, px + 24, py + 11, Fade(BLACK, 0.8f * alpha));
+                        DrawLine(px + 14, py + 15, px + 11, py + 26, Fade(BLACK, 0.8f * alpha));
+                    }
+                    if (dmgRatio > 0.7f) {
+                        DrawLine(px + 22, py + 5, px + 16, py + 18, Fade(BLACK, 0.85f * alpha));
+                    }
+
+                    DrawRectangle(px + 3, py + SCREEN_TILE_SIZE - 6, SCREEN_TILE_SIZE - 6, 3, Fade(BLACK, 0.7f * alpha));
+                    DrawRectangle(px + 3, py + SCREEN_TILE_SIZE - 6, (int)((SCREEN_TILE_SIZE - 6) * (hp / 100.0f)), 3, Fade(ORANGE, alpha));
+                }
             }
         }
     }
@@ -417,4 +439,56 @@ bool Tilemap::CastsShadowAt(int gridColumn, int gridRow, int layer) const {
         return tileDatabase[tileId].castsShadow;
     }
     return false;
+}
+
+bool Tilemap::IsChippableAt(int gridColumn, int gridRow, int layer) const {
+    if (layer < 0 || layer >= LAYER_COUNT) layer = LAYER_GROUND;
+    if (gridColumn < 0 || gridColumn >= mapWidth || gridRow < 0 || gridRow >= mapHeight) return false;
+    int tileId = tiles[layer][gridRow][gridColumn];
+    return (tileId > 0 && tileId < 256) ? tileDatabase[tileId].isChippable : false;
+}
+
+bool Tilemap::IsCuttableAt(int gridColumn, int gridRow, int layer) const {
+    if (layer < 0 || layer >= LAYER_COUNT) layer = LAYER_GROUND;
+    if (gridColumn < 0 || gridColumn >= mapWidth || gridRow < 0 || gridRow >= mapHeight) return false;
+    int tileId = tiles[layer][gridRow][gridColumn];
+    return (tileId > 0 && tileId < 256) ? tileDatabase[tileId].isCuttable : false;
+}
+
+int Tilemap::GetTileIdAt(int gridColumn, int gridRow, int layer) const {
+    if (layer < 0 || layer >= LAYER_COUNT) layer = LAYER_GROUND;
+    if (gridColumn < 0 || gridColumn >= mapWidth || gridRow < 0 || gridRow >= mapHeight) return 0;
+    return tiles[layer][gridRow][gridColumn];
+}
+
+int Tilemap::GetTileHpAt(int gridColumn, int gridRow, int layer) const {
+    if (layer < 0 || layer >= LAYER_COUNT) layer = LAYER_GROUND;
+    if (gridColumn < 0 || gridColumn >= mapWidth || gridRow < 0 || gridRow >= mapHeight) return 0;
+    return tileHp[layer][gridRow][gridColumn];
+}
+
+bool Tilemap::DamageTile(int gridColumn, int gridRow, int layer, int damage, int brokenTileId) {
+    if (layer < 0 || layer >= LAYER_COUNT) layer = LAYER_GROUND;
+    if (gridColumn < 0 || gridColumn >= mapWidth || gridRow < 0 || gridRow >= mapHeight) return false;
+    if (damage <= 0) return false;
+
+    int& hp = tileHp[layer][gridRow][gridColumn];
+    if (hp <= 0) return false;
+
+    hp -= damage;
+    if (hp <= 0) {
+        hp = 0;
+        tiles[layer][gridRow][gridColumn] = brokenTileId;
+        solidGrid[layer][gridRow][gridColumn] = false;
+    }
+    return true;
+}
+
+void Tilemap::SetTileState(int gridColumn, int gridRow, int layer, int tileId, int hp, bool isSolid) {
+    if (layer < 0 || layer >= LAYER_COUNT) layer = LAYER_GROUND;
+    if (gridColumn < 0 || gridColumn >= mapWidth || gridRow < 0 || gridRow >= mapHeight) return;
+
+    tiles[layer][gridRow][gridColumn] = tileId;
+    tileHp[layer][gridRow][gridColumn] = hp;
+    solidGrid[layer][gridRow][gridColumn] = isSolid;
 }

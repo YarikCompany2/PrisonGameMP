@@ -43,6 +43,15 @@ public:
     bool CastsShadowAt(int gridColumn, int gridRow, int layer = LAYER_GROUND) const;
     bool CheckCollisionAABB(Rectangle box, int layer = LAYER_GROUND) const;
 
+    // Пошкодження та руйнування тайлів (стін і решіток)
+    bool IsChippableAt(int gridColumn, int gridRow, int layer = LAYER_GROUND) const;
+    bool IsCuttableAt(int gridColumn, int gridRow, int layer = LAYER_GROUND) const;
+    bool DamageTile(int gridColumn, int gridRow, int layer, int damage, int brokenTileId = 1);
+    void SetTileState(int gridColumn, int gridRow, int layer, int tileId, int hp, bool isSolid);
+
+    int GetTileIdAt(int gridColumn, int gridRow, int layer = LAYER_GROUND) const;
+    int GetTileHpAt(int gridColumn, int gridRow, int layer = LAYER_GROUND) const;
+
     int GetWidth() const { return mapWidth; }
     int GetHeight() const { return mapHeight; }
     const char* GetPrisonName() const { return prisonName; }
@@ -54,6 +63,7 @@ private:
     char tilesetName[32];
 
     int tiles[LAYER_COUNT][MAX_MAP_HEIGHT][MAX_MAP_WIDTH];
+    int tileHp[LAYER_COUNT][MAX_MAP_HEIGHT][MAX_MAP_WIDTH];
     bool solidGrid[LAYER_COUNT][MAX_MAP_HEIGHT][MAX_MAP_WIDTH];
     TileProperties tileDatabase[256];
 
