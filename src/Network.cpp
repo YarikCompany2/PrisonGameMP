@@ -323,6 +323,16 @@ void NetworkManager::BroadcastDroppedItems() {
     enet_host_broadcast((ENetHost*)hostPtr, 1, packet);
 }
 
+void NetworkManager::BroadcastObjectUpdate(int tileX, int tileY, int layer, int typeId, int integrity, bool isSolid, bool isOpen) {
+    TileUpdatePacket pkt = {
+        PACKET_TILE_UPDATE, 1,
+        (int16_t)tileX, (int16_t)tileY, (uint8_t)layer,
+        (int16_t)typeId, (int16_t)integrity,
+        (uint8_t)(isSolid ? 1 : 0), (uint8_t)(isOpen ? 1 : 0)
+    };
+    BroadcastTileUpdate(pkt);
+}
+
 void NetworkManager::BroadcastTileUpdate(const TileUpdatePacket& pkt) {
     if (mode != NET_MODE_HOST || hostPtr == nullptr || connectedPlayersCount <= 1) return;
 
@@ -350,7 +360,9 @@ bool NetworkManager::ExecuteHostToolUse(Entity* entities, int playerIndex, int t
     if (slotIndex < 0 || slotIndex >= InventoryComponent::SLOT_COUNT) return false;
 
     Entity& player = entities[playerIndex];
-    if (!player.isActive || !player.hasInventory || player.currentLayer != layer) return false;
+    bool canUseLayer = (player.currentLayer == layer) ||
+                       (layer == Tilemap::LAYER_VENTS && player.currentLayer == Tilemap::LAYER_GROUND);
+    if (!player.isActive || !player.hasInventory || !canUseLayer) return false;
 
     ItemSlot& slot = player.inventory.slots[slotIndex];
     const ItemDefinition* tool = itemDb.GetItem(slot.itemId);
@@ -570,6 +582,9 @@ void NetworkManager::PollEvents(Entity* entities, Tilemap* tilemap, WorldObjects
                                     obj->isSolid = (pkt->isSolid != 0);
                                     obj->isOpen = (pkt->isOpen != 0);
                                     obj->currentFrame = obj->isOpen ? 1 : 0;
+                                    if (obj->isOpen && tilemap != nullptr) {
+                                        tilemap->SetSolidAt(pkt->tileX, pkt->tileY, false, pkt->layer);
+                                    }
                                 }
                             }
                         }
@@ -687,17 +702,13 @@ void NetworkManager::InterpolateEntities(Entity* entities, int entityCount, floa
         float dy = targetPositions[i].y - entities[i].transform.position.y;
         float distSq = dx * dx + dy * dy;
 
-        if (i == localPlayerIndex) {
-            if (distSq > 64.0f * 64.0f) {
-                entities[i].transform.position = targetPositions[i];
-            }
+        if (i == localPlayerIndex) continue;
+
+        if (distSq > 160.0f * 160.0f || distSq < 0.25f) {
+            entities[i].transform.position = targetPositions[i];
         } else {
-            if (distSq > 160.0f * 160.0f || distSq < 0.25f) {
-                entities[i].transform.position = targetPositions[i];
-            } else {
-                entities[i].transform.position.x += dx * alpha;
-                entities[i].transform.position.y += dy * alpha;
-            }
+            entities[i].transform.position.x += dx * alpha;
+            entities[i].transform.position.y += dy * alpha;
         }
     }
 }

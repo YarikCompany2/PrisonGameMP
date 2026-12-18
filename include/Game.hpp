@@ -43,12 +43,21 @@ private:
 
     void DrawMenu();
     void DrawEnterIP();
+    void DrawWorld();
     void DrawPlaying();
     void DrawEntity(const Entity& currentEntity) const;
 
     void ToggleStretchFullscreen();
 
     uint8_t ReadLocalInput() const;
+    int ReadClimbTapDirection() const;
+    bool CanStand(const Entity& entity, float x, float y, int layer) const;
+    void PlaceOnTile(Entity& entity, int tileX, int tileY) const;
+    bool IsStandingOnClimbable(const Entity& entity) const;
+    bool TryLeaveCeiling(Entity& entity, int stepX, int stepY);
+    bool TryDropFromVent(Entity& entity, int stepX, int stepY);
+    void TryClimb(Entity& entity, int direction);
+    void TryCarryOrPlaceDesk(Entity& entity, int tileX, int tileY);
     void SimulateEntityMovement(Entity& entity, uint8_t inputButtons, float deltaTime);
 
     GameState currentState;
@@ -65,10 +74,14 @@ private:
     bool showDebugObjects;
 
     int activeLayer;
+    bool ceilingView;
 
     int viewWidth;
     int viewHeight;
     RenderTexture2D virtualScreen;
+    RenderTexture2D worldScreen;
+    Shader worldDownscale;
+    int worldDownscaleSizeLoc;
 
     ShadowMap shadowMap;
     ItemDatabase itemDatabase;

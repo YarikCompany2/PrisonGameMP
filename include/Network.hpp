@@ -131,6 +131,7 @@ public:
     bool TryUseToolAtTile(Entity* entities, int entityCount, int playerIndex,
                           int tileX, int tileY, int layer, int slotIndex,
                           Tilemap& tilemap, WorldObjects& worldObjects, const ItemDatabase& itemDb);
+    void BroadcastObjectUpdate(int tileX, int tileY, int layer, int typeId, int integrity, bool isSolid, bool isOpen);
 
     NetworkMode GetMode() const { return mode; }
     bool IsConnected() const { return isConnected; }

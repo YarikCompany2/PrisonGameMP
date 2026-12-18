@@ -43,6 +43,7 @@ struct MapObject {
     float animTimer;
     bool isOpen;
     bool isSolid;
+    bool isCarried;
 };
 
 class WorldObjects {
@@ -64,8 +65,11 @@ public:
     void Update(float deltaTime, const Entity* entities = nullptr, int entityCount = 0, const ItemDatabase* itemDb = nullptr);
     void Draw(int activeLayer) const;
     void DrawDebug(int activeLayer) const;
+    void DrawCarriedOverhead(const Entity& carrier) const;
 
     bool CheckCollisionAABB(Rectangle box, int layer, uint8_t keyMask = 0, bool isAI = false) const;
+    bool FindClimbableOverlapping(Rectangle box, int* outTileX, int* outTileY) const;
+    MapObject* FindCarriedObject();
     MapObject* GetObjectAt(int tileX, int tileY, int layer);
     const MapObject* GetObjectAt(int tileX, int tileY, int layer) const;
 

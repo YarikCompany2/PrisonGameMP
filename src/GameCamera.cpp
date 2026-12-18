@@ -5,6 +5,9 @@ GameCamera::GameCamera() {
     camera = (Camera2D){ 0 };
     camera.zoom = 1.5f;
     smoothPos = (Vector2){ 0.0f, 0.0f };
+    previousSmooth = smoothPos;
+    snapGrid = 1.5f;
+    subpixelSnap = false;
     viewW = 960;
     viewH = 720;
     isFollowing = false;
@@ -41,13 +44,12 @@ void GameCamera::SetTargetImmediate(Vector2 worldCenter, float sidebarHalfWidth,
     float worldSidebarOffset = sidebarHalfWidth / camera.zoom;
     Vector2 desired = { worldCenter.x + worldSidebarOffset, worldCenter.y };
     smoothPos = ClampToMap(desired, worldSidebarOffset, mapPixelW, mapPixelH);
+    previousSmooth = smoothPos;
+    subpixelSnap = false;
     isFollowing = false;
 
     camera.offset = (Vector2){ roundf(viewW * 0.5f), roundf(viewH * 0.5f) };
-    camera.target = (Vector2){
-        roundf(smoothPos.x * camera.zoom) / camera.zoom,
-        roundf(smoothPos.y * camera.zoom) / camera.zoom
-    };
+    SnapTarget((Vector2){ 0.0f, 0.0f });
 }
 
 void GameCamera::Update(Vector2 targetCenter, float sidebarHalfWidth, float mapPixelW, float mapPixelH, float deltaTime) {
@@ -57,15 +59,14 @@ void GameCamera::Update(Vector2 targetCenter, float sidebarHalfWidth, float mapP
     Vector2 exactCenter = { targetCenter.x + worldSidebarOffset, targetCenter.y };
     exactCenter = ClampToMap(exactCenter, worldSidebarOffset, mapPixelW, mapPixelH);
 
-    // Плавне слідування БЕЗ дедзони — камера стартує одразу без ривка і м'яко доїжджає при зупинці
+    // Коротке плавання: на рівному бігу відставання стале, на зупинці камера доганяє.
     float diffX = exactCenter.x - smoothPos.x;
     float diffY = exactCenter.y - smoothPos.y;
     float distSq = diffX * diffX + diffY * diffY;
-
-    if (distSq > 400.0f * 400.0f || distSq < 0.0025f) {
+    if (distSq > 400.0f * 400.0f) {
         smoothPos = exactCenter;
     } else {
-        const float smoothness = 9.0f;
+        const float smoothness = 6.0f;
         float t = 1.0f - expf(-smoothness * deltaTime);
         smoothPos.x += diffX * t;
         smoothPos.y += diffY * t;
@@ -80,14 +81,27 @@ void GameCamera::Update(Vector2 targetCenter, float sidebarHalfWidth, float mapP
         shakeOffset.y = (float)GetRandomValue(-100, 100) / 100.0f * currentMag;
     }
 
-    float rawX = smoothPos.x + shakeOffset.x;
-    float rawY = smoothPos.y + shakeOffset.y;
+    SnapTarget(shakeOffset);
+}
 
-    // Вирівнювання до цілого пікселя екрана (1 / 1.5 = 0.6667 світових px)
-    camera.target = (Vector2){
-        roundf(rawX * camera.zoom) / camera.zoom,
-        roundf(rawY * camera.zoom) / camera.zoom
-    };
+void GameCamera::SnapTarget(Vector2 shakeOffset) {
+    float deltaX = smoothPos.x - previousSmooth.x;
+    float deltaY = smoothPos.y - previousSmooth.y;
+    previousSmooth = smoothPos;
+
+    // 210 px/s при зумі 1.5 дає рівно 5.25 віртуальних пікселі за кадр.
+    // Округлення до цілого пікселя перетворює це на кроки 6,5,5,5.
+    // Чверть пікселя ділить той самий крок націло, тож під час руху
+    // камера не смикається. На місці лишається цілий піксель, картинка різка.
+    float movedPixels = sqrtf(deltaX * deltaX + deltaY * deltaY) * camera.zoom;
+    if (movedPixels > 0.08f) subpixelSnap = true;
+    else if (movedPixels < 0.03f) subpixelSnap = false;
+
+    snapGrid = camera.zoom * (subpixelSnap ? 4.0f : 1.0f);
+    float px = smoothPos.x + shakeOffset.x;
+    float py = smoothPos.y + shakeOffset.y;
+    camera.target.x = roundf(px * snapGrid) / snapGrid;
+    camera.target.y = roundf(py * snapGrid) / snapGrid;
 }
 
 void GameCamera::TriggerShake(float intensity, float duration) {

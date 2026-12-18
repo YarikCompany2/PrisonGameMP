@@ -143,7 +143,7 @@ void CharacterRenderer::UpdateEntityAnimation(Entity& entity, Vector2 moveDelta,
     }
 }
 
-void CharacterRenderer::DrawEntity(const Entity& entity) const {
+void CharacterRenderer::DrawEntity(const Entity& entity, float cameraZoom) const {
     if (!isLoaded || !entity.hasAppearance) {
         DrawRectangleV(entity.transform.position, entity.transform.size, entity.color);
         return;
@@ -167,6 +167,18 @@ void CharacterRenderer::DrawEntity(const Entity& entity) const {
 
     float drawX = entity.transform.position.x + (entity.transform.size.x - drawW) * 0.5f;
     float drawY = entity.transform.position.y + entity.transform.size.y - drawH;
+
+    if (cameraZoom > 0.0f) {
+        float centerX = entity.transform.position.x + entity.transform.size.x * 0.5f;
+        float centerY = entity.transform.position.y + entity.transform.size.y * 0.5f;
+        auto snapToPixel = [&](float world, float center) {
+            float pixel = roundf(center * cameraZoom) + roundf((world - center) * cameraZoom);
+            return pixel / cameraZoom;
+        };
+        drawX = snapToPixel(drawX, centerX);
+        drawY = snapToPixel(drawY, centerY);
+    }
+
     Rectangle dest = { drawX, drawY, drawW, drawH };
 
     DrawTexturePro(charTexture, bodySrc, dest, (Vector2){ 0, 0 }, 0.0f, WHITE);

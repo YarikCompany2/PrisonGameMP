@@ -11,13 +11,20 @@ public:
     void TriggerShake(float intensity, float duration);
 
     Camera2D GetRaw() const { return camera; }
+    Vector2 GetSmoothed() const { return smoothPos; }
+    // Сітка, до якої прибиті camera.target і спрайт у цьому кадрі.
+    float GetSnapGrid() const { return snapGrid; }
     Vector2 ScreenToWorld(Vector2 screenPos) const;
 
 private:
     Vector2 ClampToMap(Vector2 pos, float sidebarHalfWidth, float mapPixelW, float mapPixelH) const;
+    void SnapTarget(Vector2 shakeOffset);
 
     Camera2D camera;
     Vector2 smoothPos;
+    Vector2 previousSmooth;
+    float snapGrid;
+    bool subpixelSnap;
     int viewW;
     int viewH;
     bool isFollowing;

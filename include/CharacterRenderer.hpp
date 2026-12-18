@@ -22,7 +22,7 @@ public:
     void Unload();
 
     void UpdateEntityAnimation(Entity& entity, Vector2 moveDelta, float deltaTime) const;
-    void DrawEntity(const Entity& entity) const;
+    void DrawEntity(const Entity& entity, float cameraZoom) const;
 
 private:
     Texture2D charTexture;

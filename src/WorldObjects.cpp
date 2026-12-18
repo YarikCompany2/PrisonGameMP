@@ -258,6 +258,7 @@ bool WorldObjects::AddObject(int tileX, int tileY, int typeId, int layer) {
     obj.animTimer = 0.0f;
     obj.isOpen = false;
     obj.isSolid = IsDefaultSolidType(typeId);
+    obj.isCarried = false;
     return true;
 }
 
@@ -325,24 +326,30 @@ void WorldObjects::Update(float deltaTime, const Entity* entities, int entityCou
                 }
 
                 Rectangle doorZone = {
-                    (float)(obj.tileX * SCREEN_TILE_SIZE) - 2.0f,
-                    (float)(obj.tileY * SCREEN_TILE_SIZE) - 2.0f,
-                    colW + 4.0f,
-                    colH + 4.0f
+                    (float)(obj.tileX * SCREEN_TILE_SIZE),
+                    (float)(obj.tileY * SCREEN_TILE_SIZE),
+                    colW,
+                    colH
                 };
 
                 for (int e = 0; e < entityCount; ++e) {
                     const Entity& ent = entities[e];
                     if (!ent.isActive || ent.currentLayer != obj.layer) continue;
 
-                    Rectangle entBox = {
-                        ent.transform.position.x,
-                        ent.transform.position.y,
-                        ent.transform.size.x,
-                        ent.transform.size.y
+                    // Дотик до стіни не рахується, але й до середини проходу доходити не треба:
+                    // досить заступити в двері приблизно на 4 пікселі.
+                    const float enterInset = 4.0f;
+                    float probeW = ent.transform.size.x - enterInset * 2.0f;
+                    float probeH = ent.transform.size.y - enterInset * 2.0f;
+                    if (probeW < 1.0f) probeW = 1.0f;
+                    if (probeH < 1.0f) probeH = 1.0f;
+                    Rectangle probe = {
+                        ent.transform.position.x + (ent.transform.size.x - probeW) * 0.5f,
+                        ent.transform.position.y + (ent.transform.size.y - probeH) * 0.5f,
+                        probeW,
+                        probeH
                     };
-
-                    if (!CheckCollisionRecs(entBox, doorZone)) continue;
+                    if (!CheckCollisionRecs(probe, doorZone)) continue;
 
                     bool hasAccess = (ent.controller == CONTROLLER_AI) || (requiredKey == KEY_MASK_NONE);
                     if (!hasAccess && ent.hasInventory && itemDb != nullptr) {
@@ -411,8 +418,11 @@ void WorldObjects::Draw(int activeLayer) const {
 
     for (int i = 0; i < objectCount; ++i) {
         const MapObject& obj = objects[i];
-        if (obj.layer != activeLayer) continue;
+        if (obj.layer != activeLayer || obj.isCarried) continue;
         if (obj.typeId < 0 || obj.typeId >= 256) continue;
+
+        // Як у The Escapists: спрайт дверей зникає, поки хтось у проході, і повертається, коли вийшли.
+        if (IsDoorType(obj.typeId) && obj.isOpen) continue;
 
         int spriteTypeId = obj.typeId;
         if (IsGreenDoor(obj.typeId) &&
@@ -461,12 +471,42 @@ void WorldObjects::Draw(int activeLayer) const {
     }
 }
 
+void WorldObjects::DrawCarriedOverhead(const Entity& carrier) const {
+    if (!isTextureLoaded) return;
+
+    for (int i = 0; i < objectCount; ++i) {
+        const MapObject& obj = objects[i];
+        if (!obj.isCarried || obj.typeId < 0 || obj.typeId >= 256) continue;
+
+        const ObjectSpriteSet& set = spriteSets[obj.typeId];
+        int dir = (set.dirs[obj.dir].frameCount > 0) ? obj.dir : OBJ_DIR_DOWN;
+        const ObjectAnimClip& clip = set.dirs[dir];
+        if (clip.frameCount == 0) continue;
+
+        int frameIdx = (obj.currentFrame >= 0 && obj.currentFrame < clip.frameCount) ? obj.currentFrame : 0;
+        Rectangle src = clip.frames[frameIdx];
+        const float scale = (float)SCREEN_TILE_SIZE / (float)SOURCE_TILE_SIZE;
+        float dstW = src.width * scale;
+        float dstH = src.height * scale;
+
+        float centerX = carrier.transform.position.x + carrier.transform.size.x * 0.5f;
+        float feetY = carrier.transform.position.y + carrier.transform.size.y;
+        float headTop = feetY - 64.0f;
+        float drawX = centerX - dstW * 0.5f;
+        float drawY = headTop - dstH + 16.0f;
+
+        Rectangle dst = { drawX, drawY, dstW, dstH };
+        DrawTexturePro(objectsTexture, src, dst, (Vector2){ 0.0f, 0.0f }, 0.0f, WHITE);
+        return;
+    }
+}
+
 void WorldObjects::DrawDebug(int activeLayer) const {
     if (activeLayer < 0 || activeLayer >= Tilemap::LAYER_COUNT) activeLayer = Tilemap::LAYER_GROUND;
 
     for (int i = 0; i < objectCount; ++i) {
         const MapObject& obj = objects[i];
-        if (obj.layer != activeLayer) continue;
+        if (obj.layer != activeLayer || obj.isCarried) continue;
 
         float px = (float)(obj.tileX * SCREEN_TILE_SIZE);
         float py = (float)(obj.tileY * SCREEN_TILE_SIZE);
@@ -507,7 +547,7 @@ bool WorldObjects::CheckCollisionAABB(Rectangle box, int layer, uint8_t keyMask,
 
     for (int i = 0; i < objectCount; ++i) {
         const MapObject& obj = objects[i];
-        if (obj.layer != layer || !obj.isSolid) continue;
+        if (obj.layer != layer || !obj.isSolid || obj.isCarried) continue;
 
         if (IsDoorType(obj.typeId)) {
             uint8_t requiredKey = GetRequiredDoorKeyMask(obj.typeId);
@@ -554,9 +594,37 @@ bool WorldObjects::CheckCollisionAABB(Rectangle box, int layer, uint8_t keyMask,
     return false;
 }
 
+bool WorldObjects::FindClimbableOverlapping(Rectangle box, int* outTileX, int* outTileY) const {
+    for (int i = 0; i < objectCount; ++i) {
+        const MapObject& obj = objects[i];
+        if (obj.layer != Tilemap::LAYER_GROUND || obj.isCarried || !IsClimbableType(obj.typeId)) continue;
+
+        Rectangle tile = {
+            (float)(obj.tileX * SCREEN_TILE_SIZE),
+            (float)(obj.tileY * SCREEN_TILE_SIZE),
+            (float)SCREEN_TILE_SIZE,
+            (float)SCREEN_TILE_SIZE
+        };
+        if (!CheckCollisionRecs(box, tile)) continue;
+
+        if (outTileX) *outTileX = obj.tileX;
+        if (outTileY) *outTileY = obj.tileY;
+        return true;
+    }
+    return false;
+}
+
+MapObject* WorldObjects::FindCarriedObject() {
+    for (int i = 0; i < objectCount; ++i) {
+        if (objects[i].isCarried) return &objects[i];
+    }
+    return nullptr;
+}
+
 MapObject* WorldObjects::GetObjectAt(int tileX, int tileY, int layer) {
     for (int i = 0; i < objectCount; ++i) {
-        if (objects[i].layer == layer &&
+        if (!objects[i].isCarried &&
+            objects[i].layer == layer &&
             objects[i].tileX == tileX &&
             objects[i].tileY == tileY) {
             return &objects[i];
@@ -567,7 +635,8 @@ MapObject* WorldObjects::GetObjectAt(int tileX, int tileY, int layer) {
 
 const MapObject* WorldObjects::GetObjectAt(int tileX, int tileY, int layer) const {
     for (int i = 0; i < objectCount; ++i) {
-        if (objects[i].layer == layer &&
+        if (!objects[i].isCarried &&
+            objects[i].layer == layer &&
             objects[i].tileX == tileX &&
             objects[i].tileY == tileY) {
             return &objects[i];

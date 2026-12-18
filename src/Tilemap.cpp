@@ -188,6 +188,23 @@ bool Tilemap::LoadFromCmap(const char* filePath, WorldObjects* outObjects) {
         return false;
     }
 
+    char mapDirectory[192];
+    char mapStem[64];
+    const char* slash = std::strrchr(filePath, '/');
+    if (slash) {
+        int length = (int)(slash - filePath + 1);
+        if (length >= (int)sizeof(mapDirectory)) length = (int)sizeof(mapDirectory) - 1;
+        std::memcpy(mapDirectory, filePath, (size_t)length);
+        mapDirectory[length] = '\0';
+    } else {
+        mapDirectory[0] = '\0';
+    }
+    const char* baseName = slash ? slash + 1 : filePath;
+    std::strncpy(mapStem, baseName, sizeof(mapStem) - 1);
+    mapStem[sizeof(mapStem) - 1] = '\0';
+    char* dot = std::strrchr(mapStem, '.');
+    if (dot) *dot = '\0';
+
     std::string currentLine;
     std::string currentSection = "";
     mapWidth = 0;
@@ -220,11 +237,11 @@ bool Tilemap::LoadFromCmap(const char* filePath, WorldObjects* outObjects) {
                     strncpy(tilesetName, value.c_str(), sizeof(tilesetName) - 1);
                     tilesetName[sizeof(tilesetName) - 1] = '\0';
 
-                    char pathBuffer[128];
-                    std::snprintf(pathBuffer, sizeof(pathBuffer), "assets/textures/tiles_%s.png", tilesetName);
+                    char pathBuffer[256];
+                    std::snprintf(pathBuffer, sizeof(pathBuffer), "%stiles.png", mapDirectory);
                     LoadTileset(pathBuffer);
 
-                    std::snprintf(pathBuffer, sizeof(pathBuffer), "assets/tilesets/%s.cfg", tilesetName);
+                    std::snprintf(pathBuffer, sizeof(pathBuffer), "%s%s.cfg", mapDirectory, mapStem);
                     LoadTilesetConfig(pathBuffer);
                 }
             }
@@ -288,7 +305,7 @@ bool Tilemap::LoadFromCmap(const char* filePath, WorldObjects* outObjects) {
     RebuildSolidGrid();
 
     if (outObjects) {
-        outObjects->LoadAtlas("assets/textures/objects.png", "assets/tilesets/objects.cfg");
+        outObjects->LoadAtlas("assets/objects/objects.png", "assets/objects/objects.cfg");
         outObjects->ResolveOrientations(*this);
 
         for (int i = 0; i < outObjects->GetCount(); ++i) {

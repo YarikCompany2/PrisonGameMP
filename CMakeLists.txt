@@ -23,6 +23,18 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 
 target_link_libraries(${PROJECT_NAME} PRIVATE raylib enet)
 
+if(UNIX AND NOT APPLE)
+    find_package(X11)
+    if(X11_FOUND)
+        target_link_libraries(${PROJECT_NAME} PRIVATE X11::X11)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE GAME_HAS_X11=1)
+    endif()
+endif()
+
+if(APPLE)
+    target_link_libraries(${PROJECT_NAME} PRIVATE "-framework AppKit" "-framework Foundation")
+endif()
+
 if(WIN32)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         winmm
